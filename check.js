@@ -167,6 +167,31 @@ const assert = require('assert');
   assert.strictEqual(await page.evaluate(() => report.sources.length), 0);
   await page.selectOption('#ds_pick', '0');
 
+  // bandas de grupo: dos grupos, pie con total, orden de niveles
+  const selBand = name => page.evaluate(n => select({ band: report.bands.find(b => b.name === n) }), name);
+  await selBand('Detail');
+  await page.selectOption('#addBand', 'group');
+  await page.fill('#g_fields', 'Pais\nCiudad desc'); await page.dispatchEvent('#g_fields', 'change');
+  await page.selectOption('#f_union', 'WithFirstDetail');
+  await page.check('#g_footer');
+  await selBand('Detail'); await page.fill('#g_fields', 'Fecha desc'); await page.dispatchEvent('#g_fields', 'change');
+  assert.match(await page.evaluate(() => toRepx(report)), /ControlType="DetailBand" Name="Detail" HeightF="\d+">\n      <SortFields>\n        <Item1 Ref="\d+" FieldName="Fecha" SortOrder="Descending" \/>\n      <\/SortFields>\n      <Controls>/);
+  await selBand('Detail'); await page.selectOption('#addBand', 'group'); // GroupHeader2, interior (Level 0)
+  await page.fill('#g_fields', 'Producto sin orden'); await page.dispatchEvent('#g_fields', 'change');
+  const order = () => page.evaluate(() => report.bands.map(b => b.name + (b.level != null ? ':' + b.level : '')).join(' '));
+  assert.strictEqual(await order(), 'TopMargin ReportHeader PageHeader GroupHeader1:1 GroupHeader2:0 Detail GroupFooter1:1 PageFooter BottomMargin');
+  await page.evaluate(() => { const f = report.bands.find(b => b.name === 'GroupFooter1'); select({ band: f }); addControl('XRLabel', f).text = '=sumSum([Precio])'; });
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(rt.x, /<Item4 Ref="\d+" ControlType="GroupHeaderBand" Name="GroupHeader1" GroupUnion="WithFirstDetail" Level="1" HeightF="30">\n      <GroupFields>\n        <Item1 Ref="\d+" FieldName="Pais" \/>\n        <Item2 Ref="\d+" FieldName="Ciudad" SortOrder="Descending" \/>\n      <\/GroupFields>\n    <\/Item4>/);
+  assert.match(rt.x, /<Item5 Ref="\d+" ControlType="GroupHeaderBand" Name="GroupHeader2" HeightF="30">\n      <GroupFields>\n        <Item1 Ref="\d+" FieldName="Producto" SortOrder="None" \/>/);
+  assert.match(rt.x, /ControlType="GroupFooterBand" Name="GroupFooter1" Level="1" HeightF="30">\n      <Controls>\n        <Item1 [^\n]*><Summary Ref="\d+" Running="Group" \/><ExpressionBindings><Item1 Ref="\d+" EventName="BeforePrint" PropertyName="Text" Expression="sumSum\(\[Precio\]\)" \/><\/ExpressionBindings><\/Item1>/);
+  await selBand('GroupHeader2'); await page.click('#g_out'); // pasa a ser el exterior; el pie sigue al grupo 1
+  assert.strictEqual(await order(), 'TopMargin ReportHeader PageHeader GroupHeader2:1 GroupHeader1:0 Detail GroupFooter1:0 PageFooter BottomMargin');
+  await selBand('GroupHeader1'); await page.click('#delBand');
+  assert.strictEqual(await order(), 'TopMargin ReportHeader PageHeader GroupHeader2:0 Detail PageFooter BottomMargin');
+  assert.ok((await roundTrip()).same);
+
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);
   await browser.close();
