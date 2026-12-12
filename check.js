@@ -46,6 +46,18 @@ const assert = require('assert');
   await page.click('#cell_1_1'); await page.click('#t_merge'); // la fila 2 tiene la celda 1_2 tapada: debe negarse
   assert.strictEqual(await page.locator('#cell_1_2').count(), 0);
   page.on('dialog', d => d.dismiss());
+  // fuente de datos JSON: se carga un ejemplo, se elige la lista y se inserta un campo en la etiqueta label1
+  await page.click('#reportProps');
+  const sample = { results: [{ city: 'Madrid', total: 5 }, { country: 'ES', price: 1.5, ok: true }], meta: { title: 'x' } };
+  await page.setInputFiles('#ds_file', { name: 'd.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(sample)) });
+  assert.strictEqual(await page.inputValue('#ds_member'), 'results');
+  assert.deepStrictEqual(await page.locator('#fields div').allTextContents(), ['city', 'total', 'country', 'price', 'ok']);
+  await page.evaluate(() => { const band = report.bands.find(b => b.type === 'Detail'); select({ band, ctl: band.controls.find(c => c.name === 'label1') }); });
+  await page.click('#fields div >> text=country');
+  assert.strictEqual(await page.inputValue('#f_text'), '=[country]');
+  await page.click('#reportProps'); await page.selectOption('#ds_member', '');
+  assert.deepStrictEqual(await page.locator('#fields div').allTextContents(), ['meta.title']);
+  await page.selectOption('#ds_member', 'results');
   await page.click('[data-add="XRPictureBox"]');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await page.setInputFiles('#p_file', { name: 'logo.png', mimeType: 'image/png', buffer: png });
@@ -55,11 +67,11 @@ const assert = require('assert');
     const xml = toRepx(report);
     return { before: report, xml, after: fromRepx(xml).report };
   });
-  assert.match(xml, /Expression="\[Cliente\]"/);
   assert.match(xml, /Font="Arial, 14pt, style=Bold"/);
   const line = after.bands.find(b => b.type === 'Detail').controls.find(c => c.type === 'XRLine');
   assert.strictEqual(line.x, 50);
   assert.match(xml, /ControlType="XRTableCell" Name="table3_r1c1" Weight="350" Padding="2,2,0,0,100" Text="Producto"/);
+  assert.match(xml, /Name="label1"[^\n]*Expression="\[country\]"/);
   assert.match(xml, /Name="table3_r2c1" Weight="200"/);
   assert.match(xml, /Name="table3" SizeF="350,50"/);
   assert.match(xml, /Name="table4_r1c3" Weight="100" RowSpan="2"/);
@@ -67,7 +79,11 @@ const assert = require('assert');
   assert.match(xml, /Name="table4_r2c3" Weight="100" Padding="2,2,0,0,100" Text=""/); // tapada pero presente
   assert.match(xml, /PropertyName="Text" Expression="\[Precio\]"/);
   assert.match(xml, /ControlType="XRPictureBox" Name="picturebox5" .*Sizing="ZoomImage" ImageSource="img,iVBOR/);
-  const refs = [...xml.matchAll(/Ref="(\d+)"/g)].map(m => +m[1]);
+  assert.match(xml, /DataMember="results" DataSource="#Ref-0"/);
+  const ds = Buffer.from(xml.match(/<ComponentStorage>\s*<Item1 Ref="0" ObjectType="DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v24.2" Name="jsonDataSource1" Base64="([^"]+)"/)[1], 'base64').toString();
+  assert.match(ds, /^<JsonDataSource Name="jsonDataSource1"><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="\{&quot;results&quot;/);
+  assert.match(ds, /<Node Name="results" Selected="true" NodeType="Array"><Node Name="city" Type="System.String" Selected="true" NodeType="Property" \/><Node Name="total" Type="System.Nullable`1\[System.Int64\]"/);
+  const refs = [...xml.matchAll(/Ref="(\d+)"/g)].map(m => +m[1]).filter(n => n > 0);
   assert.deepStrictEqual(refs, refs.map((_, i) => i + 1)); // Refs únicos y consecutivos
   assert.deepStrictEqual(after, before);
   assert.deepStrictEqual(errors, []);

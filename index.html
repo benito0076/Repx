@@ -29,6 +29,8 @@
   .ctl.sel .cg:hover, .cg.on { background: #2b6cff66; }
   .ctl .rz { position: absolute; right: 0; bottom: 0; width: 8px; height: 8px; background: #2b6cff; cursor: nwse-resize; }
   .ctl.expr { color: #0a6; }
+  #fields div { padding: 3px 6px; cursor: pointer; border-radius: 3px; color: #0a6; font-family: monospace; }
+  #fields div:hover { background: #dde8ff; }
   #props label { display: block; margin: 6px 0 2px; color: #555; }
   #props input, #props select { width: 100%; padding: 4px; font: inherit; }
 </style>
@@ -46,7 +48,9 @@
   <button data-add="XRTable">Tabla</button>
   <button data-add="XRPictureBox">Imagen</button>
   <h3>Informe</h3>
-  <button id="reportProps">Propiedades del informe</button>
+  <button id="reportProps">Propiedades y datos</button>
+  <h3>Campos</h3>
+  <div id="fields"></div>
   <p style="color:#666;font-size:11px">Texto que empieza por <b>=</b> se guarda como expresión, p. ej. <code>=[Cliente]</code>. Supr borra el control.</p>
 </aside>
 <main><div id="page"></div></main>
@@ -97,13 +101,74 @@ function resizeTable(c, nr, nc) {
   fitCols(c);
 }
 const snap = v => Math.round(v / GRID) * GRID;
-const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/\r/g, '&#xD;').replace(/\n/g, '&#xA;').replace(/\t/g, '&#x9;'); // si no, el XML los convierte en espacios
+
+// ---------- Fuente de datos JSON ----------
+// report.ds = { name, json, connectionName, schema, dataMember }   (datos incrustados si connectionName === '')
+//          o { raw: { objectType, name, base64 }, dataMember }      (otra fuente, p. ej. SQL: se conserva tal cual)
+const T = { s: 'System.String', i: 'System.Nullable`1[System.Int64]', d: 'System.Nullable`1[System.Double]', b: 'System.Nullable`1[System.Boolean]' };
+function jsonSchema(v, name = 'root') {
+  if (Array.isArray(v)) { // une las claves de todos los elementos-objeto
+    const merged = {};
+    for (const x of v) if (x && typeof x === 'object' && !Array.isArray(x)) for (const k in x) if (merged[k] == null) merged[k] = x[k];
+    return { name, nodeType: 'Array', children: jsonSchema(merged).children };
+  }
+  if (v && typeof v === 'object') return { name, nodeType: 'Object', children: Object.entries(v).map(([k, x]) => jsonSchema(x, k)) };
+  return { name, nodeType: 'Property', type: typeof v === 'number' ? (Number.isInteger(v) ? T.i : T.d) : typeof v === 'boolean' ? T.b : T.s };
+}
+const schemaXml = n => n.nodeType === 'Property'
+  ? `<Node Name="${esc(n.name)}" Type="${esc(n.type)}" Selected="true" NodeType="Property" />`
+  : `<Node Name="${esc(n.name)}" Selected="true" NodeType="${n.nodeType}">${n.children.map(schemaXml).join('')}</Node>`;
+const schemaFromXml = el => ({
+  name: el.getAttribute('Name'), nodeType: el.getAttribute('NodeType'),
+  ...(el.getAttribute('NodeType') === 'Property' ? { type: el.getAttribute('Type') } : { children: [...el.children].map(schemaFromXml) }),
+});
+// Rutas de las listas (arrays) que pueden ser el DataMember del informe; '' = la raíz
+function listPaths(n, prefix = '') {
+  const out = n.nodeType === 'Array' && prefix ? [prefix] : [];
+  for (const k of n.children || []) if (k.nodeType !== 'Property') out.push(...listPaths(k, prefix ? prefix + '.' + k.name : k.name));
+  return out;
+}
+// Campos del DataMember actual: propiedades, y las de objetos anidados como "Objeto.Campo"
+function dsFields(ds) {
+  if (!ds?.schema) return [];
+  let n = ds.schema;
+  for (const part of (ds.dataMember ? ds.dataMember.split('.') : [])) n = n.children.find(k => k.name === part);
+  const walk = (n, prefix) => n.children.flatMap(k => k.nodeType === 'Property' ? [prefix + k.name] : k.nodeType === 'Object' ? walk(k, prefix + k.name + '.') : []);
+  return n ? walk(n, '') : [];
+}
+const b64 = { enc: s => { let bin = ''; for (const x of new TextEncoder().encode(s)) bin += String.fromCharCode(x); return btoa(bin); }, dec: s => new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))) };
+function dsXml(ds, ver) {
+  if (!ds) return '';
+  const short = ver.split('.').slice(0, 2).join('.');
+  const raw = ds.raw || {
+    objectType: `DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v${short}`, name: ds.name,
+    base64: b64.enc(`<JsonDataSource Name="${esc(ds.name)}"${ds.connectionName ? ` ConnectionName="${esc(ds.connectionName)}">` : `><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="${esc(ds.json)}" />`}<Schema>${schemaXml(ds.schema)}</Schema></JsonDataSource>`),
+  };
+  return `\n  <ComponentStorage>\n    <Item1 Ref="0" ObjectType="${esc(raw.objectType)}" Name="${esc(raw.name)}" Base64="${raw.base64}" />\n  </ComponentStorage>`;
+}
+function dsFromXml(root, storageItems) {
+  const ref = (root.getAttribute('DataSource') || '').match(/^#Ref-(\d+)$/)?.[1];
+  const item = ref != null && storageItems.find(i => i.getAttribute('Ref') === ref);
+  if (!item) return null;
+  const dataMember = root.getAttribute('DataMember') || '';
+  const raw = { objectType: item.getAttribute('ObjectType') || '', name: item.getAttribute('Name') || 'dataSource1', base64: item.getAttribute('Base64') || '' };
+  if (!raw.objectType.includes('JsonDataSource')) return { raw, dataMember };
+  const x = new DOMParser().parseFromString(b64.dec(raw.base64), 'application/xml').documentElement;
+  const node = [...(x.getElementsByTagName('Schema')[0]?.children || [])][0];
+  return {
+    name: x.getAttribute('Name') || raw.name, connectionName: x.getAttribute('ConnectionName') || '',
+    json: x.getElementsByTagName('Source')[0]?.getAttribute('Json') || '',
+    schema: node ? schemaFromXml(node) : { name: 'root', nodeType: 'Object', children: [] }, dataMember,
+  };
+}
 
 function newReport() {
   const h = { TopMargin: 100, ReportHeader: 60, PageHeader: 30, Detail: 30, PageFooter: 30, BottomMargin: 100 };
   return {
     name: 'Informe1', version: '24.2.3.0', pageWidth: 850, pageHeight: 1100, margins: [100, 100, 100, 100], // izq, der, sup, inf
-    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })),
+    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })), ds: null,
   };
 }
 
@@ -155,10 +220,10 @@ function toRepx(r) {
       : `    <Item${i + 1} ${a} />`;
   };
   return `<?xml version="1.0" encoding="utf-8"?>
-<XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}" Font="Arial, 9.75pt">
+<XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}"${r.ds ? `${r.ds.dataMember ? ` DataMember="${esc(r.ds.dataMember)}"` : ''} DataSource="#Ref-0"` : ''} Font="Arial, 9.75pt">
   <Bands>
 ${r.bands.map(bandXml).join('\n')}
-  </Bands>
+  </Bands>${dsXml(r.ds, v)}
 </XtraReportsLayoutSerializer>
 `;
 }
@@ -220,6 +285,7 @@ function fromRepx(xml) {
     r.bands.push(band);
   }
   r.bands.sort((a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type));
+  r.ds = dsFromXml(root, [...kids(root, 'ComponentStorage'), ...kids(root, 'ObjectStorage')]);
   return { report: r, skipped };
 }
 
@@ -404,27 +470,82 @@ function showProps() {
     fs = [field('Nombre', report, 'name'), field('Ancho página', report, 'pageWidth', 'number'), field('Alto página', report, 'pageHeight', 'number'),
       field('Versión DevExpress', report, 'version')];
     ['izquierdo', 'derecho', 'superior', 'inferior'].forEach((n, i) => fs.push(field('Margen ' + n, report.margins, i, 'number')));
+    fs.push(dsPanel());
   }
   const title = sel?.ctl ? sel.ctl.type : sel?.band ? 'Banda' : 'Informe';
   props.innerHTML = `<h3>${title}</h3>` + fs.map(f => f.html).join('');
   fs.forEach(f => f.bind());
 }
 
+function dsPanel() {
+  const ds = report.ds, redo = () => { select(null); };
+  const load = `<label>${ds ? 'Reemplazar' : 'Cargar'} datos JSON (archivo de ejemplo o datos reales)</label><input id="ds_file" type="file" accept=".json,application/json">`;
+  let html = '<h3>Fuente de datos</h3>';
+  if (!ds) html += '<p style="color:#666">Sin fuente de datos.</p>' + load;
+  else if (ds.raw) html += `<p>Fuente no editable aquí: <code>${esc(ds.raw.objectType.split(',')[0].split('.').pop())}</code> "${esc(ds.raw.name)}". Se conserva al guardar.</p>
+    <label>DataMember</label><input id="ds_member" value="${esc(ds.dataMember)}">${load}`;
+  else {
+    const lists = listPaths(ds.schema);
+    html += `<label>Nombre</label><input id="ds_name" value="${esc(ds.name)}">
+      <label>Origen de los datos</label><select id="ds_mode"><option value="emb">Incrustados en el .repx</option><option value="conn" ${ds.connectionName ? 'selected' : ''}>Conexión de la aplicación</option></select>
+      ${ds.connectionName ? `<label>Nombre de la conexión (ConnectionName)</label><input id="ds_conn" value="${esc(ds.connectionName)}">` : ''}
+      <label>Lista que recorre el detalle (DataMember)</label><select id="ds_member"><option value="">(raíz)</option>${lists.map(l => `<option ${l === ds.dataMember ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      ${load}`;
+  }
+  if (ds) html += '<p><button id="ds_del">Quitar fuente de datos</button></p>';
+  return { html, bind: () => {
+    const $ = id => document.getElementById(id);
+    $('ds_file').onchange = async ev => {
+      const f = ev.target.files[0]; if (!f) return;
+      let data; const text = await f.text();
+      try { data = JSON.parse(text); } catch { return alert('El archivo no es un JSON válido.'); }
+      const old = report.ds && !report.ds.raw ? report.ds : null, schema = jsonSchema(data);
+      const lists = listPaths(schema);
+      report.ds = { name: old?.name || 'jsonDataSource1', json: JSON.stringify(data), connectionName: old?.connectionName || '', schema,
+        dataMember: lists.includes(old?.dataMember) ? old.dataMember : (Array.isArray(data) ? '' : lists[0] || '') };
+      redo();
+    };
+    if (!ds) return;
+    $('ds_del').onclick = () => { if (confirm('¿Quitar la fuente de datos? Los campos [..] ya puestos se mantienen.')) { report.ds = null; redo(); } };
+    $('ds_member').onchange = ev => { ds.dataMember = ev.target.value; redo(); };
+    if (ds.raw) return;
+    $('ds_name').oninput = ev => { ds.name = ev.target.value; };
+    $('ds_mode').onchange = ev => { ds.connectionName = ev.target.value === 'conn' ? 'JsonConnection1' : ''; redo(); };
+    if ($('ds_conn')) $('ds_conn').oninput = ev => { ds.connectionName = ev.target.value || 'JsonConnection1'; };
+  } };
+}
+
+// Lista de campos: clic = pone [campo] en la etiqueta o celda seleccionada, o crea una etiqueta en el detalle
+function renderFields() {
+  const el = document.getElementById('fields'), fields = dsFields(report.ds);
+  el.innerHTML = fields.length ? fields.map(f => `<div title="Clic para insertar">${esc(f)}</div>`).join('')
+    : `<p style="color:#666;font-size:11px">${report.ds?.raw ? 'Campos no disponibles para esta fuente: escribe =[Campo] a mano.' : 'Carga un JSON en "Propiedades y datos".'}</p>`;
+  [...el.children].forEach((d, i) => d.onclick = () => insertField(fields[i]));
+}
+function insertField(f) {
+  const ex = '=[' + f + ']', c = sel?.ctl;
+  if (c?.type === 'XRLabel') c.text = ex;
+  else if (c?.type === 'XRTable' && cellSel?.c === c) c.rows[cellSel.i].cells[cellSel.j].text = ex;
+  else if (c?.type === 'XRPictureBox') { c.url = ex; c.src = ''; }
+  else { addControl('XRLabel', report.bands.find(b => b.type === 'Detail')).text = ex; }
+  select(sel);
+}
+
 let cellSel = null; // celda de tabla seleccionada en el panel: { c, i, j }
-function select(s) { sel = s; render(); showProps(); }
+function select(s) { sel = s; render(); showProps(); renderFields(); }
 
 // ---------- Acciones ----------
 let counter = 0;
-document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
-  const band = sel?.band || report.bands.find(b => b.type === 'Detail') || report.bands[0];
-  const type = b.dataset.add;
+document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addControl(b.dataset.add));
+function addControl(type, band = sel?.band || report.bands.find(b => b.type === 'Detail') || report.bands[0]) {
   const c = { type, name: type.slice(2).toLowerCase() + ++counter, x: 0, y: 0, w: type === 'XRLine' ? 200 : 100, h: type === 'XRLine' ? 5 : 23, text: type === 'XRLabel' ? 'Etiqueta' : '', fontSize: 9.75, bold: false, align: 'TopLeft' };
   if (type === 'XRPanel') { c.w = 200; c.h = Math.min(50, band.height); }
   if (type === 'XRTable') { c.w = 300; c.h = 50; c.rows = []; c.cols = []; resizeTable(c, 2, 3); }
   if (type === 'XRPictureBox') Object.assign(c, { w: 100, h: 100, src: '', url: '', sizing: 'ZoomImage' });
   band.height = Math.max(band.height, c.h);
   band.controls.push(c); select({ band, ctl: c });
-});
+  return c;
+}
 document.getElementById('new').onclick = () => { if (confirm('¿Descartar el informe actual?')) { report = newReport(); select(null); } };
 document.getElementById('reportProps').onclick = () => select(null);
 document.getElementById('save').onclick = () => {
@@ -437,7 +558,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; select(null);
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (tablas, imágenes, bandas de grupo...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo...). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };
