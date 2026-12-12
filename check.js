@@ -101,6 +101,25 @@ const assert = require('assert');
   assert.ok(rt.same);
   assert.match(rt.x, /DataMember="Query" DataSource="#Ref-0"/);
   assert.strictEqual(sqlOf(rt.x), '<SqlDataSource Name="sqlDataSource1"><Connection Name="NWind" FromAppConfig="true" /><Query Type="CustomSqlQuery" Name="Query"><Sql>SELECT ProductID, ProductName AS Nombre FROM Products WHERE UnitPrice &gt; 10</Sql></Query><ResultSchema><DataSet Name="sqlDataSource1"><View Name="Query"><Field Name="ProductID" Type="Int32" /><Field Name="Nombre" Type="String" /></View></DataSet></ResultSchema><ConnectionOptions CloseConnection="true" /></SqlDataSource>');
+
+  // parámetros: @ del SQL -> parámetros del informe creados automáticamente; tipo, valor y filtro del informe
+  await page.fill('#ds_text', "SELECT ProductID, ProductName AS Nombre FROM Products WHERE UnitPrice > @minPrice AND Name <> '@noEsParam' AND Date >= @desde AND UnitPrice < @minPrice * 10");
+  await page.click('#ds_qdetect');
+  assert.deepStrictEqual(await page.locator('[id^=pn_]').evaluateAll(es => es.map(e => e.value)), ['minPrice', 'desde']);
+  await page.selectOption('#pt_0', 'Decimal'); await page.fill('#pv_0', '10.5');
+  await page.selectOption('#pt_1', 'DateTime'); await page.fill('#pv_1', '2024-01-31'); await page.uncheck('#pvis_1');
+  await page.fill('#f_filter', '[Nombre] <> ?minPrice');
+  await page.fill('#pn_0', 'precioMin'); await page.dispatchEvent('#pn_0', 'change'); // renombrar mantiene el enlace
+  assert.strictEqual(await page.inputValue('#qp_0'), 'precioMin');
+  assert.deepStrictEqual(await page.locator('#fields div').allTextContents(), ['ProductID', 'Nombre', '?precioMin', '?desde']);
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(sqlOf(rt.x), /<Query Type="CustomSqlQuery" Name="Query"><Parameter Name="minPrice" Type="DevExpress.DataAccess.Expression">\(System.Decimal\)\(\?precioMin\)<\/Parameter><Parameter Name="desde" Type="DevExpress.DataAccess.Expression">\(System.DateTime\)\(\?desde\)<\/Parameter><Sql>/);
+  assert.match(rt.x, /FilterString="\[Nombre\] &lt;&gt; \?minPrice" Font="Arial, 9.75pt">\n  <Parameters>\n    <Item1 Ref="4" Description="minPrice" ValueInfo="10.5" Name="precioMin" Type="#Ref-2" \/>\n    <Item2 Ref="5" Visible="false" Description="desde" ValueInfo="2024-01-31" Name="desde" Type="#Ref-3" \/>\n  <\/Parameters>/);
+  assert.match(rt.x, /<ObjectStorage>\n    <Item1 ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v24.2" Ref="2" Content="System.Decimal" Type="System.Type" \/>\n    <Item2 [^\n]*Ref="3" Content="System.DateTime" Type="System.Type" \/>\n  <\/ObjectStorage>\n<\/XtraReportsLayoutSerializer>/);
+  const allRefs = [...rt.x.matchAll(/ Ref="(\d+)"/g)].map(m => m[1]);
+  assert.strictEqual(new Set(allRefs).size, allRefs.length); // Refs únicos
+
   await page.selectOption('#ds_qmode', 'table'); await page.fill('#ds_table', 'Products'); await page.fill('#ds_qname', 'Products');
   rt = await roundTrip();
   assert.ok(rt.same);

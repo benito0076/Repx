@@ -135,16 +135,18 @@ function listPaths(n, prefix = '') {
 // SQL Server: la conexión es siempre una cadena con nombre de la aplicación (appsettings.json / web.config),
 // así el .repx no lleva contraseñas. Mismo XML que genera el diseñador de DevExpress.
 const SQL_TYPES = ['String', 'Int16', 'Int32', 'Int64', 'Decimal', 'Double', 'Single', 'Boolean', 'DateTime', 'Guid', 'ByteArray'];
-function sqlXml(ds) {
+// Parámetro de consulta (@nombre en el SQL) enlazado a un parámetro del informe (?nombre), como lo guarda DevExpress
+const qparamXml = (qp, params) => `<Parameter Name="${esc(qp.name)}" Type="DevExpress.DataAccess.Expression">(System.${params.find(p => p.name === qp.param)?.type || 'String'})(?${esc(qp.param)})</Parameter>`;
+function sqlXml(ds, params) {
   const q = ds.mode === 'table'
     ? `<Query Type="SelectQuery" Name="${esc(ds.queryName)}"><Tables><Table Name="${esc(ds.table)}" /></Tables><Columns>${ds.fields.map(f => `<Column Table="${esc(ds.table)}" Name="${esc(f.name)}" />`).join('')}</Columns></Query>`
-    : `<Query Type="CustomSqlQuery" Name="${esc(ds.queryName)}"><Sql>${esc(ds.sql)}</Sql></Query>`;
+    : `<Query Type="CustomSqlQuery" Name="${esc(ds.queryName)}">${ds.qparams.map(qp => qparamXml(qp, params)).join('')}<Sql>${esc(ds.sql)}</Sql></Query>`;
   return `<SqlDataSource Name="${esc(ds.name)}"><Connection Name="${esc(ds.connection)}" FromAppConfig="true" />${q}<ResultSchema><DataSet Name="${esc(ds.name)}"><View Name="${esc(ds.queryName)}">${ds.fields.map(f => `<Field Name="${esc(f.name)}" Type="${esc(f.type)}" />`).join('')}</View></DataSet></ResultSchema><ConnectionOptions CloseConnection="true" /></SqlDataSource>`;
 }
 const canon = xml => new XMLSerializer().serializeToString(new DOMParser().parseFromString(xml, 'application/xml'));
 // Lee un SqlDataSource; si al regenerarlo no sale exactamente igual (parámetros, varias consultas, relaciones...)
 // devuelve solo sus campos para conservarlo sin tocar.
-function sqlFromXml(xmlText, dataMember) {
+function sqlFromXml(xmlText, dataMember, params) {
   const x = new DOMParser().parseFromString(xmlText, 'application/xml').documentElement;
   const view = [...x.getElementsByTagName('View')].find(v => v.getAttribute('Name') === dataMember) || x.getElementsByTagName('View')[0];
   const fields = [...(view?.children || [])].map(f => ({ name: f.getAttribute('Name'), type: f.getAttribute('Type') || 'String' }));
@@ -154,8 +156,9 @@ function sqlFromXml(xmlText, dataMember) {
     kind: 'sql', name: x.getAttribute('Name') || 'sqlDataSource1', connection: x.getElementsByTagName('Connection')[0]?.getAttribute('Name') || '',
     mode: q.getAttribute('Type') === 'SelectQuery' ? 'table' : 'sql', sql: q.getElementsByTagName('Sql')[0]?.textContent || '',
     table: q.getElementsByTagName('Table')[0]?.getAttribute('Name') || '', queryName: dataMember, fields, dataMember,
+    qparams: [...q.getElementsByTagName('Parameter')].map(e => ({ name: e.getAttribute('Name'), param: (e.textContent.match(/^\(System\.\w+\)\(\?(\w+)\)$/) || [])[1] || '' })),
   };
-  return canon(sqlXml(ds)) === canon(xmlText) ? { ds } : { fields };
+  return canon(sqlXml(ds, params)) === canon(xmlText) ? { ds } : { fields };
 }
 // Propone los campos a partir de la lista del SELECT (alias o último identificador). El usuario puede corregirlos.
 function sqlColumns(sql) {
@@ -189,25 +192,25 @@ function dsFields(ds) {
   return n ? walk(n, '') : [];
 }
 const b64 = { enc: s => { let bin = ''; for (const x of new TextEncoder().encode(s)) bin += String.fromCharCode(x); return btoa(bin); }, dec: s => new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))) };
-function dsXml(ds, ver) {
+function dsXml(ds, ver, params) {
   if (!ds) return '';
   const short = ver.split('.').slice(0, 2).join('.');
   const raw = ds.raw || (ds.kind === 'sql' ? {
-    objectType: `DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v${short}`, name: ds.name, base64: b64.enc(sqlXml(ds)),
+    objectType: `DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v${short}`, name: ds.name, base64: b64.enc(sqlXml(ds, params)),
   } : {
     objectType: `DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v${short}`, name: ds.name,
     base64: b64.enc(`<JsonDataSource Name="${esc(ds.name)}"${ds.connectionName ? ` ConnectionName="${esc(ds.connectionName)}">` : `><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="${esc(ds.json)}" />`}<Schema>${schemaXml(ds.schema)}</Schema></JsonDataSource>`),
   });
   return `\n  <ComponentStorage>\n    <Item1 Ref="0" ObjectType="${esc(raw.objectType)}" Name="${esc(raw.name)}" Base64="${raw.base64}" />\n  </ComponentStorage>`;
 }
-function dsFromXml(root, storageItems) {
+function dsFromXml(root, storageItems, params) {
   const ref = (root.getAttribute('DataSource') || '').match(/^#Ref-(\d+)$/)?.[1];
   const item = ref != null && storageItems.find(i => i.getAttribute('Ref') === ref);
   if (!item) return null;
   const dataMember = root.getAttribute('DataMember') || '';
   const raw = { objectType: item.getAttribute('ObjectType') || '', name: item.getAttribute('Name') || 'dataSource1', base64: item.getAttribute('Base64') || '' };
   if (raw.objectType.includes('SqlDataSource')) {
-    const r = sqlFromXml(b64.dec(raw.base64), dataMember);
+    const r = sqlFromXml(b64.dec(raw.base64), dataMember, params);
     return r.ds || { raw, dataMember, fields: r.fields };
   }
   if (!raw.objectType.includes('JsonDataSource')) return { raw, dataMember };
@@ -220,11 +223,16 @@ function dsFromXml(root, storageItems) {
   };
 }
 
+// ---------- Parámetros del informe ----------
+// report.params = [{ name, type, value, desc, visible }]; el usuario los rellena al ver el informe.
+// Se usan como ?nombre en expresiones, en el filtro del informe y en los parámetros de la consulta SQL.
+const PARAM_TYPES = ['String', 'Int32', 'Int64', 'Decimal', 'Double', 'Boolean', 'DateTime'];
+
 function newReport() {
   const h = { TopMargin: 100, ReportHeader: 60, PageHeader: 30, Detail: 30, PageFooter: 30, BottomMargin: 100 };
   return {
     name: 'Informe1', version: '24.2.3.0', pageWidth: 850, pageHeight: 1100, margins: [100, 100, 100, 100], // izq, der, sup, inf
-    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })), ds: null,
+    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })), ds: null, params: [], filter: '',
   };
 }
 
@@ -234,6 +242,14 @@ let report = newReport(), sel = null; // sel = {band} o {band, ctl}
 function toRepx(r) {
   let ref = 1;
   const v = r.version, short = v.split('.').slice(0, 2).join('.');
+  // Parámetros: el tipo (salvo String) va en ObjectStorage, un elemento por tipo distinto, como hace DevExpress
+  const types = [...new Set(r.params.map(p => p.type).filter(t => t !== 'String'))].map(t => ({ t, ref: ++ref }));
+  const paramsXml = r.params.length ? '\n  <Parameters>\n' + r.params.map((p, i) => {
+    const tr = types.find(x => x.t === p.type);
+    return `    <Item${i + 1} Ref="${++ref}"${p.visible ? '' : ' Visible="false"'}${p.desc ? ` Description="${esc(p.desc)}"` : ''}${p.value !== '' ? ` ValueInfo="${esc(p.value)}"` : ''} Name="${esc(p.name)}"${tr ? ` Type="#Ref-${tr.ref}"` : ''} />`;
+  }).join('\n') + '\n  </Parameters>' : '';
+  const objXml = types.length ? '\n  <ObjectStorage>\n' + types.map((x, i) =>
+    `    <Item${i + 1} ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v${short}" Ref="${x.ref}" Content="System.${x.t}" Type="System.Type" />`).join('\n') + '\n  </ObjectStorage>' : '';
   const exprXml = (prop, text) => `<ExpressionBindings><Item1 Ref="${++ref}" EventName="BeforePrint" PropertyName="${prop}" Expression="${esc(text.slice(1))}" /></ExpressionBindings>`;
   const font = c => `Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}"`;
   const item = (i, a, inner) => inner ? `<Item${i} ${a}>${inner}</Item${i}>` : `<Item${i} ${a} />`;
@@ -276,10 +292,10 @@ function toRepx(r) {
       : `    <Item${i + 1} ${a} />`;
   };
   return `<?xml version="1.0" encoding="utf-8"?>
-<XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}"${r.ds ? `${r.ds.dataMember ? ` DataMember="${esc(r.ds.dataMember)}"` : ''} DataSource="#Ref-0"` : ''} Font="Arial, 9.75pt">
+<XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}"${r.ds ? `${r.ds.dataMember ? ` DataMember="${esc(r.ds.dataMember)}"` : ''} DataSource="#Ref-0"` : ''}${r.filter ? ` FilterString="${esc(r.filter)}"` : ''} Font="Arial, 9.75pt">${paramsXml}
   <Bands>
 ${r.bands.map(bandXml).join('\n')}
-  </Bands>${dsXml(r.ds, v)}
+  </Bands>${dsXml(r.ds, v, r.params)}${objXml}
 </XtraReportsLayoutSerializer>
 `;
 }
@@ -298,6 +314,15 @@ function fromRepx(xml) {
   let skipped = 0;
   const r = newReport();
   r.name = root.getAttribute('Name') || 'Informe1';
+  r.filter = root.getAttribute('FilterString') || '';
+  const storage = [...kids(root, 'ComponentStorage'), ...kids(root, 'ObjectStorage')];
+  for (const e of kids(root, 'Parameters')) { // ponytail: parámetros multivalor, con lista de valores o con expresión se omiten (avisando)
+    const extra = [...e.attributes].some(a => !['Ref', 'Visible', 'Description', 'ValueInfo', 'Name', 'Type'].includes(a.name));
+    const tref = (e.getAttribute('Type') || '').match(/^#Ref-(\d+)$/)?.[1];
+    const type = tref ? (storage.find(i => i.getAttribute('Ref') === tref)?.getAttribute('Content') || '').replace(/^System\./, '') : 'String';
+    if (extra || e.children.length || !PARAM_TYPES.includes(type)) { skipped++; continue; }
+    r.params.push({ name: e.getAttribute('Name') || '', type, value: e.getAttribute('ValueInfo') || '', desc: e.getAttribute('Description') || '', visible: e.getAttribute('Visible') !== 'false' });
+  }
   r.version = root.getAttribute('SerializerVersion') || r.version;
   r.pageWidth = +root.getAttribute('PageWidth') || 850;
   r.pageHeight = +root.getAttribute('PageHeight') || 1100;
@@ -341,7 +366,7 @@ function fromRepx(xml) {
     r.bands.push(band);
   }
   r.bands.sort((a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type));
-  r.ds = dsFromXml(root, [...kids(root, 'ComponentStorage'), ...kids(root, 'ObjectStorage')]);
+  r.ds = dsFromXml(root, storage, r.params);
   return { report: r, skipped };
 }
 
@@ -526,11 +551,39 @@ function showProps() {
     fs = [field('Nombre', report, 'name'), field('Ancho página', report, 'pageWidth', 'number'), field('Alto página', report, 'pageHeight', 'number'),
       field('Versión DevExpress', report, 'version')];
     ['izquierdo', 'derecho', 'superior', 'inferior'].forEach((n, i) => fs.push(field('Margen ' + n, report.margins, i, 'number')));
-    fs.push(dsPanel());
+    fs.push(paramsPanel(), field('Filtro del informe (p. ej. [Precio] > ?precioMin)', report, 'filter'), dsPanel());
   }
   const title = sel?.ctl ? sel.ctl.type : sel?.band ? 'Banda' : 'Informe';
   props.innerHTML = `<h3>${title}</h3>` + fs.map(f => f.html).join('');
   fs.forEach(f => f.bind());
+}
+
+function paramsPanel() {
+  const ps = report.params;
+  const html = '<h3>Parámetros</h3>' + ps.map((p, i) => `<div style="border:1px solid #ddd;border-radius:4px;padding:4px 6px;margin:4px 0;background:#fff">
+      <div style="display:flex;gap:4px"><input id="pn_${i}" value="${esc(p.name)}" title="Nombre (se usa como ?nombre)">
+        <select id="pt_${i}" style="width:auto">${PARAM_TYPES.map(t => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <button id="pd_${i}" title="Quitar">✕</button></div>
+      <label>Valor por defecto${p.type === 'DateTime' ? ' (AAAA-MM-DD)' : p.type === 'Boolean' ? ' (true / false)' : ''}</label><input id="pv_${i}" value="${esc(p.value)}">
+      <label>Texto que ve el usuario</label><input id="pde_${i}" value="${esc(p.desc)}">
+      <label><input id="pvis_${i}" type="checkbox" style="width:auto" ${p.visible ? 'checked' : ''}> Se pide al usuario</label></div>`).join('')
+    + '<p><button id="p_add">Añadir parámetro</button></p>';
+  return { html, bind: () => {
+    const $ = id => document.getElementById(id);
+    $('p_add').onclick = () => { let n = 1; while (ps.some(p => p.name === 'parametro' + n)) n++; ps.push({ name: 'parametro' + n, type: 'String', value: '', desc: '', visible: true }); select(null); };
+    ps.forEach((p, i) => {
+      $('pn_' + i).onchange = ev => {
+        const old = p.name; p.name = ev.target.value.replace(/\W/g, '') || old;
+        for (const qp of report.ds?.qparams || []) if (qp.param === old) qp.param = p.name; // mantiene los enlaces de la consulta
+        select(null);
+      };
+      $('pt_' + i).onchange = ev => { p.type = ev.target.value; select(null); };
+      $('pv_' + i).oninput = ev => { p.value = ev.target.value; };
+      $('pde_' + i).oninput = ev => { p.desc = ev.target.value; };
+      $('pvis_' + i).onchange = ev => { p.visible = ev.target.checked; };
+      $('pd_' + i).onclick = () => { ps.splice(i, 1); select(null); };
+    });
+  } };
 }
 
 function dsPanel() {
@@ -545,7 +598,12 @@ function dsPanel() {
       <label>Conexión (nombre de la cadena de conexión de tu aplicación)</label><input id="ds_conn" value="${esc(ds.connection)}">
       <label>Consulta</label><select id="ds_qmode"><option value="sql">SQL personalizado</option><option value="table" ${ds.mode === 'table' ? 'selected' : ''}>Tabla o vista completa</option></select>
       ${ds.mode === 'table' ? `<label>Tabla o vista</label><input id="ds_table" value="${esc(ds.table)}">`
-        : `<label>SQL</label><textarea id="ds_text" rows="6" style="width:100%;font:12px monospace">${esc(ds.sql)}</textarea><p><button id="ds_detect">Detectar campos del SELECT</button></p>`}
+        : `<label>SQL</label><textarea id="ds_text" rows="6" style="width:100%;font:12px monospace">${esc(ds.sql)}</textarea><p><button id="ds_detect">Detectar campos del SELECT</button></p>
+          <label>Parámetros de la consulta (@nombre en el SQL → parámetro del informe)</label>
+          ${ds.qparams.map((qp, i) => `<div style="display:flex;gap:4px;align-items:center;margin:2px 0"><code style="flex:1">@${esc(qp.name)}</code>→
+            <select id="qp_${i}" style="flex:1">${report.params.map(p => `<option ${p.name === qp.param ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}${report.params.some(p => p.name === qp.param) ? '' : `<option selected value="${esc(qp.param)}">(${esc(qp.param) || 'ninguno'})</option>`}</select>
+            <button id="qpdel_${i}" title="Quitar">✕</button></div>`).join('') || '<p style="color:#666;font-size:11px">Ninguno.</p>'}
+          <p><button id="ds_qdetect">Detectar @parámetros del SQL</button></p>`}
       <label>Nombre de la consulta (DataMember)</label><input id="ds_qname" value="${esc(ds.queryName)}">
       <label>Campos: "Nombre Tipo", uno por línea</label><textarea id="ds_fields" rows="6" style="width:100%;font:12px monospace">${esc(fieldsText(ds.fields))}</textarea>
       <p style="color:#666;font-size:11px">Tipos: ${SQL_TYPES.join(', ')}. El diseñador no se conecta a la base de datos: los campos son los que escribas aquí.</p>${load}`;
@@ -573,7 +631,7 @@ function dsPanel() {
     };
     $('ds_sql').onclick = () => {
       if (!replacing()) return;
-      report.ds = { kind: 'sql', name: 'sqlDataSource1', connection: 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query' };
+      report.ds = { kind: 'sql', name: 'sqlDataSource1', connection: 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query', qparams: [] };
       redo();
     };
     if (!ds) return;
@@ -588,6 +646,19 @@ function dsPanel() {
       if (ds.mode === 'table') $('ds_table').oninput = ev => { ds.table = ev.target.value; };
       else {
         $('ds_text').oninput = ev => { ds.sql = ev.target.value; };
+        ds.qparams.forEach((qp, i) => {
+          $('qp_' + i).onchange = ev => { qp.param = ev.target.value; };
+          $('qpdel_' + i).onclick = () => { ds.qparams.splice(i, 1); redo(); };
+        });
+        $('ds_qdetect').onclick = () => { // cada @nombre nuevo se enlaza al parámetro del informe del mismo nombre (se crea si no existe)
+          const names = [...new Set([...ds.sql.replace(/'[^']*'/g, '').matchAll(/(?<![@\w])@([A-Za-z_]\w*)/g)].map(m => m[1]))];
+          if (!names.length) return alert('No hay @parámetros en el SQL.');
+          for (const n of names) {
+            if (!ds.qparams.some(qp => qp.name === n)) ds.qparams.push({ name: n, param: n });
+            if (!report.params.some(p => p.name === n)) report.params.push({ name: n, type: 'String', value: '', desc: n, visible: true });
+          }
+          redo();
+        };
         $('ds_detect').onclick = () => {
           const names = sqlColumns(ds.sql);
           if (!names.length) return alert('No encuentro columnas en el SELECT (¿usa *?). Escribe los campos a mano.');
@@ -604,13 +675,14 @@ function dsPanel() {
 
 // Lista de campos: clic = pone [campo] en la etiqueta o celda seleccionada, o crea una etiqueta en el detalle
 function renderFields() {
-  const el = document.getElementById('fields'), fields = dsFields(report.ds);
-  el.innerHTML = fields.length ? fields.map(f => `<div title="Clic para insertar">${esc(f)}</div>`).join('')
-    : `<p style="color:#666;font-size:11px">${report.ds?.raw ? 'Campos no disponibles para esta fuente: escribe =[Campo] a mano.' : 'Carga un JSON en "Propiedades y datos".'}</p>`;
-  [...el.children].forEach((d, i) => d.onclick = () => insertField(fields[i]));
+  const el = document.getElementById('fields'), fields = dsFields(report.ds).map(f => '=[' + f + ']');
+  const items = [...fields, ...report.params.map(p => '=?' + p.name)];
+  el.innerHTML = (fields.length ? '' : `<p style="color:#666;font-size:11px">${report.ds?.raw ? 'Campos no disponibles para esta fuente: escribe =[Campo] a mano.' : 'Añade una fuente de datos en "Propiedades y datos".'}</p>`)
+    + items.map(x => `<div title="Clic para insertar">${esc(x.startsWith('=?') ? x.slice(1) : x.slice(2, -1))}</div>`).join('');
+  [...el.querySelectorAll('div')].forEach((d, i) => d.onclick = () => insertField(items[i]));
 }
-function insertField(f) {
-  const ex = '=[' + f + ']', c = sel?.ctl;
+function insertField(ex) {
+  const c = sel?.ctl;
   if (c?.type === 'XRLabel') c.text = ex;
   else if (c?.type === 'XRTable' && cellSel?.c === c) c.rows[cellSel.i].cells[cellSel.j].text = ex;
   else if (c?.type === 'XRPictureBox') { c.url = ex; c.src = ''; }
@@ -645,7 +717,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; select(null);
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros multivalor...). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };
