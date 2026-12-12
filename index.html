@@ -32,7 +32,7 @@
   #fields div { padding: 3px 6px; cursor: pointer; border-radius: 3px; color: #0a6; font-family: monospace; }
   #fields div:hover { background: #dde8ff; }
   #props label { display: block; margin: 6px 0 2px; color: #555; }
-  #props input, #props select { width: 100%; padding: 4px; font: inherit; }
+  #props input, #props select, #props textarea { width: 100%; padding: 4px; font: inherit; }
 </style>
 </head>
 <body>
@@ -106,7 +106,8 @@ const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replac
 
 // ---------- Fuente de datos JSON ----------
 // report.ds = { name, json, connectionName, schema, dataMember }   (datos incrustados si connectionName === '')
-//          o { raw: { objectType, name, base64 }, dataMember }      (otra fuente, p. ej. SQL: se conserva tal cual)
+//          o { kind: 'sql', name, connection, mode: 'sql'|'table', sql, table, queryName, fields: [{ name, type }], dataMember }
+//          o { raw: { objectType, name, base64 }, dataMember, fields? } (fuente que no se puede editar aquí: se conserva tal cual)
 const T = { s: 'System.String', i: 'System.Nullable`1[System.Int64]', d: 'System.Nullable`1[System.Double]', b: 'System.Nullable`1[System.Boolean]' };
 function jsonSchema(v, name = 'root') {
   if (Array.isArray(v)) { // une las claves de todos los elementos-objeto
@@ -131,7 +132,56 @@ function listPaths(n, prefix = '') {
   return out;
 }
 // Campos del DataMember actual: propiedades, y las de objetos anidados como "Objeto.Campo"
+// SQL Server: la conexión es siempre una cadena con nombre de la aplicación (appsettings.json / web.config),
+// así el .repx no lleva contraseñas. Mismo XML que genera el diseñador de DevExpress.
+const SQL_TYPES = ['String', 'Int16', 'Int32', 'Int64', 'Decimal', 'Double', 'Single', 'Boolean', 'DateTime', 'Guid', 'ByteArray'];
+function sqlXml(ds) {
+  const q = ds.mode === 'table'
+    ? `<Query Type="SelectQuery" Name="${esc(ds.queryName)}"><Tables><Table Name="${esc(ds.table)}" /></Tables><Columns>${ds.fields.map(f => `<Column Table="${esc(ds.table)}" Name="${esc(f.name)}" />`).join('')}</Columns></Query>`
+    : `<Query Type="CustomSqlQuery" Name="${esc(ds.queryName)}"><Sql>${esc(ds.sql)}</Sql></Query>`;
+  return `<SqlDataSource Name="${esc(ds.name)}"><Connection Name="${esc(ds.connection)}" FromAppConfig="true" />${q}<ResultSchema><DataSet Name="${esc(ds.name)}"><View Name="${esc(ds.queryName)}">${ds.fields.map(f => `<Field Name="${esc(f.name)}" Type="${esc(f.type)}" />`).join('')}</View></DataSet></ResultSchema><ConnectionOptions CloseConnection="true" /></SqlDataSource>`;
+}
+const canon = xml => new XMLSerializer().serializeToString(new DOMParser().parseFromString(xml, 'application/xml'));
+// Lee un SqlDataSource; si al regenerarlo no sale exactamente igual (parámetros, varias consultas, relaciones...)
+// devuelve solo sus campos para conservarlo sin tocar.
+function sqlFromXml(xmlText, dataMember) {
+  const x = new DOMParser().parseFromString(xmlText, 'application/xml').documentElement;
+  const view = [...x.getElementsByTagName('View')].find(v => v.getAttribute('Name') === dataMember) || x.getElementsByTagName('View')[0];
+  const fields = [...(view?.children || [])].map(f => ({ name: f.getAttribute('Name'), type: f.getAttribute('Type') || 'String' }));
+  const q = x.getElementsByTagName('Query')[0];
+  if (!q || q.getAttribute('Name') !== dataMember) return { fields };
+  const ds = {
+    kind: 'sql', name: x.getAttribute('Name') || 'sqlDataSource1', connection: x.getElementsByTagName('Connection')[0]?.getAttribute('Name') || '',
+    mode: q.getAttribute('Type') === 'SelectQuery' ? 'table' : 'sql', sql: q.getElementsByTagName('Sql')[0]?.textContent || '',
+    table: q.getElementsByTagName('Table')[0]?.getAttribute('Name') || '', queryName: dataMember, fields, dataMember,
+  };
+  return canon(sqlXml(ds)) === canon(xmlText) ? { ds } : { fields };
+}
+// Propone los campos a partir de la lista del SELECT (alias o último identificador). El usuario puede corregirlos.
+function sqlColumns(sql) {
+  const at = sql.search(/\bselect\b/i);
+  if (at < 0) return [];
+  const body = sql.slice(at + 6).replace(/^\s+(?:distinct\s+)?(?:top\s*\(?\s*\d+\s*\)?\s+(?:percent\s+)?)?/i, '');
+  const parts = []; let depth = 0, cur = '';
+  for (let i = 0; i < body.length; i++) { // corta en las comas y en el FROM que no estén dentro de paréntesis
+    const ch = body[i];
+    if (ch === '(') depth++; if (ch === ')') depth--;
+    if (!depth && /^\s+from\s/i.test(body.slice(i, i + 6))) break;
+    if (ch === ',' && !depth) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map(p => {
+    p = p.trim();
+    const eq = p.match(/^(\[[^\]]+\]|\w+)\s*=(?!=)/); // T-SQL: Alias = expresión
+    const name = eq ? eq[1] : (p.match(/(\[[^\]]+\]|"[^"]+"|\w+)\s*$/) || [])[1] || '';
+    return name.replace(/^[\["]|[\]"]$/g, '');
+  }).filter(n => n && n !== '*');
+}
+const fieldsText = fields => fields.map(f => `${f.name} ${f.type}`).join('\n');
+const parseFields = text => text.split('\n').map(l => l.trim().split(/\s+/)).filter(([n]) => n).map(([name, type]) => ({ name, type: SQL_TYPES.includes(type) ? type : 'String' }));
+
 function dsFields(ds) {
+  if (ds?.fields) return ds.fields.map(f => f.name);
   if (!ds?.schema) return [];
   let n = ds.schema;
   for (const part of (ds.dataMember ? ds.dataMember.split('.') : [])) n = n.children.find(k => k.name === part);
@@ -142,10 +192,12 @@ const b64 = { enc: s => { let bin = ''; for (const x of new TextEncoder().encode
 function dsXml(ds, ver) {
   if (!ds) return '';
   const short = ver.split('.').slice(0, 2).join('.');
-  const raw = ds.raw || {
+  const raw = ds.raw || (ds.kind === 'sql' ? {
+    objectType: `DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v${short}`, name: ds.name, base64: b64.enc(sqlXml(ds)),
+  } : {
     objectType: `DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v${short}`, name: ds.name,
     base64: b64.enc(`<JsonDataSource Name="${esc(ds.name)}"${ds.connectionName ? ` ConnectionName="${esc(ds.connectionName)}">` : `><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="${esc(ds.json)}" />`}<Schema>${schemaXml(ds.schema)}</Schema></JsonDataSource>`),
-  };
+  });
   return `\n  <ComponentStorage>\n    <Item1 Ref="0" ObjectType="${esc(raw.objectType)}" Name="${esc(raw.name)}" Base64="${raw.base64}" />\n  </ComponentStorage>`;
 }
 function dsFromXml(root, storageItems) {
@@ -154,6 +206,10 @@ function dsFromXml(root, storageItems) {
   if (!item) return null;
   const dataMember = root.getAttribute('DataMember') || '';
   const raw = { objectType: item.getAttribute('ObjectType') || '', name: item.getAttribute('Name') || 'dataSource1', base64: item.getAttribute('Base64') || '' };
+  if (raw.objectType.includes('SqlDataSource')) {
+    const r = sqlFromXml(b64.dec(raw.base64), dataMember);
+    return r.ds || { raw, dataMember, fields: r.fields };
+  }
   if (!raw.objectType.includes('JsonDataSource')) return { raw, dataMember };
   const x = new DOMParser().parseFromString(b64.dec(raw.base64), 'application/xml').documentElement;
   const node = [...(x.getElementsByTagName('Schema')[0]?.children || [])][0];
@@ -479,11 +535,20 @@ function showProps() {
 
 function dsPanel() {
   const ds = report.ds, redo = () => { select(null); };
-  const load = `<label>${ds ? 'Reemplazar' : 'Cargar'} datos JSON (archivo de ejemplo o datos reales)</label><input id="ds_file" type="file" accept=".json,application/json">`;
+  const load = `<label>${ds ? 'Reemplazar por' : 'Cargar'} datos JSON (archivo de ejemplo o datos reales)</label><input id="ds_file" type="file" accept=".json,application/json">
+    <p><button id="ds_sql">${ds ? 'Reemplazar por' : 'Nueva'} fuente SQL Server</button></p>`;
   let html = '<h3>Fuente de datos</h3>';
   if (!ds) html += '<p style="color:#666">Sin fuente de datos.</p>' + load;
-  else if (ds.raw) html += `<p>Fuente no editable aquí: <code>${esc(ds.raw.objectType.split(',')[0].split('.').pop())}</code> "${esc(ds.raw.name)}". Se conserva al guardar.</p>
+  else if (ds.raw) html += `<p>Fuente no editable aquí: <code>${esc(ds.raw.objectType.split(',')[0].split('.').pop())}</code> "${esc(ds.raw.name)}". Se conserva tal cual al guardar.</p>
     <label>DataMember</label><input id="ds_member" value="${esc(ds.dataMember)}">${load}`;
+  else if (ds.kind === 'sql') html += `<label>Nombre</label><input id="ds_name" value="${esc(ds.name)}">
+      <label>Conexión (nombre de la cadena de conexión de tu aplicación)</label><input id="ds_conn" value="${esc(ds.connection)}">
+      <label>Consulta</label><select id="ds_qmode"><option value="sql">SQL personalizado</option><option value="table" ${ds.mode === 'table' ? 'selected' : ''}>Tabla o vista completa</option></select>
+      ${ds.mode === 'table' ? `<label>Tabla o vista</label><input id="ds_table" value="${esc(ds.table)}">`
+        : `<label>SQL</label><textarea id="ds_text" rows="6" style="width:100%;font:12px monospace">${esc(ds.sql)}</textarea><p><button id="ds_detect">Detectar campos del SELECT</button></p>`}
+      <label>Nombre de la consulta (DataMember)</label><input id="ds_qname" value="${esc(ds.queryName)}">
+      <label>Campos: "Nombre Tipo", uno por línea</label><textarea id="ds_fields" rows="6" style="width:100%;font:12px monospace">${esc(fieldsText(ds.fields))}</textarea>
+      <p style="color:#666;font-size:11px">Tipos: ${SQL_TYPES.join(', ')}. El diseñador no se conecta a la base de datos: los campos son los que escribas aquí.</p>${load}`;
   else {
     const lists = listPaths(ds.schema);
     html += `<label>Nombre</label><input id="ds_name" value="${esc(ds.name)}">
@@ -495,21 +560,43 @@ function dsPanel() {
   if (ds) html += '<p><button id="ds_del">Quitar fuente de datos</button></p>';
   return { html, bind: () => {
     const $ = id => document.getElementById(id);
+    const replacing = () => !report.ds || confirm('¿Reemplazar la fuente de datos actual?');
     $('ds_file').onchange = async ev => {
-      const f = ev.target.files[0]; if (!f) return;
+      const f = ev.target.files[0]; if (!f || !replacing()) return;
       let data; const text = await f.text();
       try { data = JSON.parse(text); } catch { return alert('El archivo no es un JSON válido.'); }
-      const old = report.ds && !report.ds.raw ? report.ds : null, schema = jsonSchema(data);
+      const old = report.ds && !report.ds.raw && report.ds.kind !== 'sql' ? report.ds : null, schema = jsonSchema(data);
       const lists = listPaths(schema);
       report.ds = { name: old?.name || 'jsonDataSource1', json: JSON.stringify(data), connectionName: old?.connectionName || '', schema,
         dataMember: lists.includes(old?.dataMember) ? old.dataMember : (Array.isArray(data) ? '' : lists[0] || '') };
       redo();
     };
+    $('ds_sql').onclick = () => {
+      if (!replacing()) return;
+      report.ds = { kind: 'sql', name: 'sqlDataSource1', connection: 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query' };
+      redo();
+    };
     if (!ds) return;
     $('ds_del').onclick = () => { if (confirm('¿Quitar la fuente de datos? Los campos [..] ya puestos se mantienen.')) { report.ds = null; redo(); } };
-    $('ds_member').onchange = ev => { ds.dataMember = ev.target.value; redo(); };
-    if (ds.raw) return;
+    if (ds.raw) { $('ds_member').onchange = ev => { ds.dataMember = ev.target.value; redo(); }; return; }
     $('ds_name').oninput = ev => { ds.name = ev.target.value; };
+    if (ds.kind === 'sql') {
+      $('ds_conn').oninput = ev => { ds.connection = ev.target.value; };
+      $('ds_qmode').onchange = ev => { ds.mode = ev.target.value; redo(); };
+      $('ds_qname').oninput = ev => { ds.queryName = ds.dataMember = ev.target.value; };
+      $('ds_fields').onchange = ev => { ds.fields = parseFields(ev.target.value); redo(); };
+      if (ds.mode === 'table') $('ds_table').oninput = ev => { ds.table = ev.target.value; };
+      else {
+        $('ds_text').oninput = ev => { ds.sql = ev.target.value; };
+        $('ds_detect').onclick = () => {
+          const names = sqlColumns(ds.sql);
+          if (!names.length) return alert('No encuentro columnas en el SELECT (¿usa *?). Escribe los campos a mano.');
+          ds.fields = names.map(n => ds.fields.find(f => f.name === n) || { name: n, type: 'String' }); redo();
+        };
+      }
+      return;
+    }
+    $('ds_member').onchange = ev => { ds.dataMember = ev.target.value; redo(); };
     $('ds_mode').onchange = ev => { ds.connectionName = ev.target.value === 'conn' ? 'JsonConnection1' : ''; redo(); };
     if ($('ds_conn')) $('ds_conn').oninput = ev => { ds.connectionName = ev.target.value || 'JsonConnection1'; };
   } };
@@ -563,7 +650,7 @@ document.getElementById('open').onchange = async e => {
   e.target.value = '';
 };
 addEventListener('keydown', e => {
-  if (e.key === 'Delete' && sel?.ctl && !/INPUT|SELECT/.test(document.activeElement.tagName)) {
+  if (e.key === 'Delete' && sel?.ctl && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) {
     sel.band.controls.splice(sel.band.controls.indexOf(sel.ctl), 1); select({ band: sel.band });
   }
 });

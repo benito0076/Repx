@@ -45,7 +45,7 @@ const assert = require('assert');
   await page.click('#cell_0_0'); await page.click('#t_mergeDown');
   await page.click('#cell_1_1'); await page.click('#t_merge'); // la fila 2 tiene la celda 1_2 tapada: debe negarse
   assert.strictEqual(await page.locator('#cell_1_2').count(), 0);
-  page.on('dialog', d => d.dismiss());
+  page.on('dialog', d => d.accept()); // acepta los confirm() de reemplazar fuente
   // fuente de datos JSON: se carga un ejemplo, se elige la lista y se inserta un campo en la etiqueta label1
   await page.click('#reportProps');
   const sample = { results: [{ city: 'Madrid', total: 5 }, { country: 'ES', price: 1.5, ok: true }], meta: { title: 'x' } };
@@ -86,6 +86,25 @@ const assert = require('assert');
   const refs = [...xml.matchAll(/Ref="(\d+)"/g)].map(m => +m[1]).filter(n => n > 0);
   assert.deepStrictEqual(refs, refs.map((_, i) => i + 1)); // Refs únicos y consecutivos
   assert.deepStrictEqual(after, before);
+
+  // fuente SQL Server: SQL personalizado con campos detectados del SELECT, y luego modo tabla
+  await page.click('#reportProps'); await page.click('#ds_sql');
+  await page.fill('#ds_conn', 'NWind');
+  await page.fill('#ds_text', 'SELECT ProductID, ProductName AS Nombre FROM Products WHERE UnitPrice > 10');
+  await page.click('#ds_detect');
+  assert.strictEqual(await page.inputValue('#ds_fields'), 'ProductID String\nNombre String');
+  await page.fill('#ds_fields', 'ProductID Int32\nNombre String'); await page.dispatchEvent('#ds_fields', 'change');
+  assert.deepStrictEqual(await page.locator('#fields div').allTextContents(), ['ProductID', 'Nombre']);
+  const sqlOf = x => Buffer.from(x.match(/ObjectType="DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v24.2" Name="sqlDataSource1" Base64="([^"]+)"/)[1], 'base64').toString();
+  const roundTrip = () => page.evaluate(() => { const x = toRepx(report); return { x, same: toRepx(fromRepx(x).report) === x && !fromRepx(x).report.ds.raw }; });
+  let rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(rt.x, /DataMember="Query" DataSource="#Ref-0"/);
+  assert.strictEqual(sqlOf(rt.x), '<SqlDataSource Name="sqlDataSource1"><Connection Name="NWind" FromAppConfig="true" /><Query Type="CustomSqlQuery" Name="Query"><Sql>SELECT ProductID, ProductName AS Nombre FROM Products WHERE UnitPrice &gt; 10</Sql></Query><ResultSchema><DataSet Name="sqlDataSource1"><View Name="Query"><Field Name="ProductID" Type="Int32" /><Field Name="Nombre" Type="String" /></View></DataSet></ResultSchema><ConnectionOptions CloseConnection="true" /></SqlDataSource>');
+  await page.selectOption('#ds_qmode', 'table'); await page.fill('#ds_table', 'Products'); await page.fill('#ds_qname', 'Products');
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(sqlOf(rt.x), /<Query Type="SelectQuery" Name="Products"><Tables><Table Name="Products" \/><\/Tables><Columns><Column Table="Products" Name="ProductID" \/><Column Table="Products" Name="Nombre" \/><\/Columns><\/Query>/);
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);
   await browser.close();
