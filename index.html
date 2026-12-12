@@ -21,7 +21,7 @@
   .ctl.XRLine { border: none; } .ctl.XRLine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #000; }
   .ctl.XRPanel { border: 1px solid #000; }
   .ctl.XRTable > span, .ctl.XRPictureBox > span { width: 100%; height: 100%; display: flex; flex-direction: column; margin: 0 -2px; }
-  .tr { display: flex; min-height: 0; } .td { border: .5px solid #000; overflow: hidden; min-width: 0; white-space: nowrap; padding: 0 2px; display: flex; align-items: center; }
+  .td { border: .5px solid #000; overflow: hidden; min-width: 0; white-space: nowrap; padding: 0 2px; display: flex; align-items: center; }
   .ctl.XRPictureBox { border-style: dashed; } .ctl em { color: #888; font-size: 11px; margin: auto; }
   #props .cells { display: grid; gap: 2px; }
   .ctl.sel { outline: 2px solid #2b6cff; z-index: 2; }
@@ -68,9 +68,18 @@ function fitCols(c) {
   c.cols = c.cols.map(x => r2(x * k));
   c.cols[c.cols.length - 1] = r2(c.w - sum(c.cols.slice(0, -1)));
 }
-function tableCells(c, row) {
-  let k = 0;
-  return row.cells.map(cell => { const width = r2(sum(c.cols.slice(k, k + cell.span))); k += cell.span; return { cell, width }; });
+// Posición de cada celda: columna inicial, ancho y si queda tapada por una celda de arriba con RowSpan.
+// Como en DevExpress, la celda tapada sigue existiendo en su fila (mismo ancho), solo no se dibuja.
+function tableLayout(c) {
+  const L = c.rows.map((row, i) => {
+    let k = 0;
+    return row.cells.map((cell, j) => { const o = { cell, i, j, start: k, width: r2(sum(c.cols.slice(k, k + cell.span))) }; k += cell.span; return o; });
+  });
+  L.forEach((row, i) => row.forEach(o => {
+    for (let d = 1; d < o.cell.rowSpan && L[i + d]; d++)
+      for (const u of L[i + d]) if (u.start >= o.start && u.start + u.cell.span <= o.start + o.cell.span) u.covered = true;
+  }));
+  return L;
 }
 function resizeTable(c, nr, nc) {
   nr = Math.max(1, nr | 0); nc = Math.max(1, nc | 0);
@@ -79,9 +88,10 @@ function resizeTable(c, nr, nc) {
   c.cols.length = nc;
   while (c.rows.length < nr) c.rows.push({ w: 1, cells: [] });
   c.rows.length = nr;
+  c.rows.forEach((r, i) => r.cells.forEach(k => { k.rowSpan = Math.min(k.rowSpan, nr - i); }));
   for (const r of c.rows) {
     let n = sum(r.cells.map(k => k.span));
-    for (; n < nc; n++) r.cells.push({ text: '', span: 1 });
+    for (; n < nc; n++) r.cells.push({ text: '', span: 1, rowSpan: 1 });
     for (; n > nc; n--) { const last = r.cells.at(-1); if (last.span > 1) last.span--; else r.cells.pop(); }
   }
   fitCols(c);
@@ -107,7 +117,7 @@ function toRepx(r) {
   const font = c => `Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}"`;
   const item = (i, a, inner) => inner ? `<Item${i} ${a}>${inner}</Item${i}>` : `<Item${i} ${a} />`;
   const cellXml = (c, { cell, width }, i, j) => {
-    let a = `Ref="${++ref}" ControlType="XRTableCell" Name="${esc(c.name)}_r${i + 1}c${j + 1}" Weight="${width}" Padding="2,2,0,0,100"`;
+    let a = `Ref="${++ref}" ControlType="XRTableCell" Name="${esc(c.name)}_r${i + 1}c${j + 1}" Weight="${width}"${cell.rowSpan > 1 ? ` RowSpan="${cell.rowSpan}"` : ''} Padding="2,2,0,0,100"`;
     if (!cell.text.startsWith('=')) return item(j + 1, a + ` Text="${esc(cell.text)}"`);
     return item(j + 1, a, exprXml('Text', cell.text));
   };
@@ -124,9 +134,10 @@ function toRepx(r) {
     if (c.type === 'XRTable') {
       a += ` Borders="All" ${font(c)}`;
       fitCols(c);
+      const L = tableLayout(c);
       inner = '<Rows>' + c.rows.map((row, r) => {
         const rowRef = ++ref; // el Ref de la fila va antes que los de sus celdas
-        return `<Item${r + 1} Ref="${rowRef}" ControlType="XRTableRow" Name="${esc(c.name)}_r${r + 1}" Weight="${row.w}"><Cells>${tableCells(c, row).map((tc, k) => cellXml(c, tc, r, k)).join('')}</Cells></Item${r + 1}>`;
+        return `<Item${r + 1} Ref="${rowRef}" ControlType="XRTableRow" Name="${esc(c.name)}_r${r + 1}" Weight="${row.w}"><Cells>${L[r].map((tc, k) => cellXml(c, tc, r, k)).join('')}</Cells></Item${r + 1}>`;
       }).join('') + '</Rows>';
     }
     if (c.type === 'XRPictureBox') {
@@ -195,7 +206,7 @@ function fromRepx(xml) {
           let prev = 0;
           return { w: row.w, cells: edges(row).map((b, i) => {
             const span = Math.max(1, all.filter(x => x > prev + 0.25 && x <= b + 0.25).length); prev = b;
-            return { text: readText(row.cells[i]), span };
+            return { text: readText(row.cells[i]), span, rowSpan: +row.cells[i].getAttribute('RowSpan') || 1 };
           }) };
         });
       }
@@ -224,8 +235,9 @@ function styleCtl(el, c) {
   if (c.type === 'XRTable') {
     Object.assign(span.style, { fontSize: c.fontSize + 'pt', fontWeight: c.bold ? 'bold' : '' });
     fitCols(c);
-    span.innerHTML = c.rows.map(r => `<div class="tr" style="flex:${r.w}">${tableCells(c, r).map(({ cell: k, width }) =>
-      `<div class="td" style="flex:${width} 1 0;${k.text.startsWith('=') ? 'color:#0a6' : ''}">${esc(show(k.text))}</div>`).join('')}</div>`).join('')
+    Object.assign(span.style, { display: 'grid', gridTemplateColumns: c.cols.map(w => w + 'px').join(' '), gridTemplateRows: c.rows.map(r => r.w + 'fr').join(' ') });
+    span.innerHTML = tableLayout(c).flat().filter(o => !o.covered).map(({ cell: k, i, start }) =>
+      `<div class="td" style="grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span};${k.text.startsWith('=') ? 'color:#0a6' : ''}">${esc(show(k.text))}</div>`).join('')
       + c.cols.slice(0, -1).map((_, k) => `<div class="cg" data-k="${k}" style="left:${sum(c.cols.slice(0, k + 1))}px"></div>`).join('');
   }
   if (c.type === 'XRPictureBox') span.innerHTML = c.url ? `<em>${esc(show(c.url))}</em>`
@@ -319,38 +331,48 @@ function showProps() {
       field('Alineación', c, 'align', 'text', ['Top', 'Middle', 'Bottom'].flatMap(v => ['Left', 'Center', 'Right'].map(h => v + h))));
     if (c.type === 'XRTable') {
       fitCols(c);
-      const nr = c.rows.length, nc = c.cols.length, grid = `class="cells" style="grid-template-columns:repeat(${nc},1fr)"`;
-      if (cellSel?.c !== c || !c.rows[cellSel.i]?.cells[cellSel.j]) cellSel = null;
+      const nr = c.rows.length, nc = c.cols.length, grid = `class="cells" style="grid-template-columns:repeat(${nc},1fr)"`, L = tableLayout(c);
+      if (cellSel?.c !== c || !L[cellSel.i]?.[cellSel.j] || L[cellSel.i][cellSel.j].covered) cellSel = null;
       fs.push(field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'), {
         html: `<label>Filas × columnas</label><div style="display:flex;gap:4px"><input id="t_rows" type="number" min="1" value="${nr}"><input id="t_cols" type="number" min="1" value="${nc}"></div>
           <label>Ancho de columnas</label><div ${grid}>${c.cols.map((w, k) => `<input id="col_${k}" type="number" min="1" value="${w}">`).join('')}</div>
-          <label>Celdas (=[Campo] para expresión)</label><div ${grid}>${c.rows.map((r, i) => r.cells.map((k, j) =>
-            `<input id="cell_${i}_${j}" value="${esc(k.text)}" style="grid-column:span ${k.span}${cellSel?.i === i && cellSel?.j === j ? ';outline:2px solid #2b6cff' : ''}">`).join('')).join('')}</div>
-          <div style="display:flex;gap:4px;margin-top:4px"><button id="t_merge">Combinar →</button><button id="t_split">Separar</button></div>`,
+          <label>Celdas (=[Campo] para expresión)</label><div ${grid}>${L.flat().filter(o => !o.covered).map(({ cell: k, i, j, start }) =>
+            `<input id="cell_${i}_${j}" value="${esc(k.text)}" style="grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span}${cellSel?.i === i && cellSel?.j === j ? ';outline:2px solid #2b6cff' : ''}">`).join('')}</div>
+          <div style="display:flex;gap:4px;margin-top:4px"><button id="t_merge" title="Combinar con la celda de la derecha">Unir →</button><button id="t_mergeDown" title="Combinar con la celda de abajo">Unir ↓</button><button id="t_split">Separar</button></div>`,
         bind: () => {
           const redo = () => { render(); showProps(); };
           t_rows.onchange = t_cols.onchange = () => { resizeTable(c, +t_rows.value, +t_cols.value); redo(); };
           c.cols.forEach((_, k) => document.getElementById(`col_${k}`).onchange = ev => {
             c.cols[k] = Math.max(1, +ev.target.value || 1); c.w = r2(sum(c.cols)); redo(); // la tabla crece/encoge con sus columnas
           });
-          c.rows.forEach((r, i) => r.cells.forEach((k, j) => {
+          L.flat().filter(o => !o.covered).forEach(({ cell: k, i, j }) => {
             const inp = document.getElementById(`cell_${i}_${j}`);
             inp.oninput = () => { k.text = inp.value; render(); };
             inp.onfocus = () => { cellSel = { c, i, j }; };
-          }));
+          });
+          const join = (k, other) => { if (other.text) k.text = k.text ? k.text + ' ' + other.text : other.text; other.text = ''; };
           t_merge.onclick = () => { // combina la celda seleccionada con la de su derecha
             const row = cellSel && c.rows[cellSel.i].cells, k = row?.[cellSel.j], nx = row?.[cellSel.j + 1];
             if (!nx) return alert('Selecciona una celda que tenga otra a su derecha.');
-            k.span += nx.span; if (nx.text) k.text = k.text ? k.text + ' ' + nx.text : nx.text;
+            if (k.rowSpan > 1 || nx.rowSpan > 1 || L[cellSel.i][cellSel.j + 1].covered) return alert('Separa primero la combinación vertical.');
+            k.span += nx.span; join(k, nx);
             row.splice(cellSel.j + 1, 1); redo();
           };
-          t_split.onclick = () => {
+          t_mergeDown.onclick = () => { // RowSpan: la celda de abajo debe tener el mismo ancho (requisito de DevExpress)
+            const o = cellSel && L[cellSel.i][cellSel.j];
+            if (!o) return alert('Selecciona una celda.');
+            const u = L[o.i + o.cell.rowSpan]?.find(u => u.start === o.start && u.cell.span === o.cell.span && !u.covered && u.cell.rowSpan === 1);
+            if (!u) return alert('La celda de abajo debe tener el mismo ancho: combina primero en horizontal la fila de abajo.');
+            o.cell.rowSpan++; join(o.cell, u.cell); redo();
+          };
+          t_split.onclick = () => { // deshace primero la combinación vertical, luego la horizontal
             const row = cellSel && c.rows[cellSel.i].cells, k = row?.[cellSel.j];
+            if (k?.rowSpan > 1) { k.rowSpan = 1; return redo(); }
             if (!k || k.span < 2) return alert('Selecciona una celda combinada.');
-            row.splice(cellSel.j, 1, { ...k, span: 1 }, ...Array.from({ length: k.span - 1 }, () => ({ text: '', span: 1 }))); redo();
+            row.splice(cellSel.j, 1, { ...k, span: 1 }, ...Array.from({ length: k.span - 1 }, () => ({ text: '', span: 1, rowSpan: 1 }))); redo();
           };
         },
-      }); // ponytail: solo combinación horizontal; la vertical (RowSpan) no está soportada
+      });
     }
     if (c.type === 'XRPictureBox') fs.push({
       html: '<label>Imagen incrustada</label><input id="p_file" type="file" accept="image/*">',

@@ -34,6 +34,18 @@ const assert = require('assert');
   await page.mouse.move(g.x + 25, g.y + 5); await page.mouse.up();
   assert.strictEqual(await page.inputValue('#col_0'), '120');
   assert.strictEqual(await page.inputValue('#col_1'), '80');
+  // vertical: table4 pasa a 3 filas; la celda (0,2) baja dos filas; Separar quita la fusión vertical y se vuelve a fusionar
+  await page.fill('#t_rows', '3'); await page.dispatchEvent('#t_rows', 'change');
+  await page.fill('#cell_1_2', 'abajo');
+  await page.click('#cell_0_2'); await page.click('#t_mergeDown'); await page.click('#t_mergeDown');
+  assert.strictEqual(await page.locator('#cell_1_2').count(), 0); // tapada
+  assert.strictEqual(await page.inputValue('#cell_0_2'), 'abajo');
+  await page.click('#t_split'); assert.strictEqual(await page.locator('#cell_1_2').count(), 1);
+  await page.click('#cell_0_2'); await page.click('#t_mergeDown');
+  await page.click('#cell_0_0'); await page.click('#t_mergeDown');
+  await page.click('#cell_1_1'); await page.click('#t_merge'); // la fila 2 tiene la celda 1_2 tapada: debe negarse
+  assert.strictEqual(await page.locator('#cell_1_2').count(), 0);
+  page.on('dialog', d => d.dismiss());
   await page.click('[data-add="XRPictureBox"]');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await page.setInputFiles('#p_file', { name: 'logo.png', mimeType: 'image/png', buffer: png });
@@ -50,7 +62,9 @@ const assert = require('assert');
   assert.match(xml, /ControlType="XRTableCell" Name="table3_r1c1" Weight="350" Padding="2,2,0,0,100" Text="Producto"/);
   assert.match(xml, /Name="table3_r2c1" Weight="200"/);
   assert.match(xml, /Name="table3" SizeF="350,50"/);
-  assert.match(xml, /Name="table4_r1c3" Weight="100"/);
+  assert.match(xml, /Name="table4_r1c3" Weight="100" RowSpan="2"/);
+  assert.match(xml, /Name="table4_r1c1" Weight="120" RowSpan="2"/);
+  assert.match(xml, /Name="table4_r2c3" Weight="100" Padding="2,2,0,0,100" Text=""/); // tapada pero presente
   assert.match(xml, /PropertyName="Text" Expression="\[Precio\]"/);
   assert.match(xml, /ControlType="XRPictureBox" Name="picturebox5" .*Sizing="ZoomImage" ImageSource="img,iVBOR/);
   const refs = [...xml.matchAll(/Ref="(\d+)"/g)].map(m => +m[1]);
