@@ -16,6 +16,7 @@
   .band { position: relative; border-bottom: 1px dashed #aab; }
   .band-label { position: absolute; left: -110px; width: 100px; top: 0; font-size: 11px; color: #445; text-align: right; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .band.sel { background: #eef4ff; }
+  .band.subreport { background: #e8eef8; }
   .band.margin { background: repeating-linear-gradient(45deg, #fafafa, #fafafa 6px, #f0f0f0 6px, #f0f0f0 12px); }
   .ctl { position: absolute; border: 1px dotted #99a; overflow: hidden; cursor: move; padding: 0 2px; white-space: nowrap; display: flex; align-items: center; user-select: none; }
   .ctl.XRLine { border: none; } .ctl.XRLine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #000; }
@@ -57,9 +58,10 @@
 <div id="props"></div>
 
 <script>
-const BANDS = ['TopMargin', 'ReportHeader', 'PageHeader', 'GroupHeader', 'Detail', 'GroupFooter', 'PageFooter', 'ReportFooter', 'BottomMargin'];
+const BANDS = ['TopMargin', 'ReportHeader', 'PageHeader', 'GroupHeader', 'Detail', 'DetailReport', 'GroupFooter', 'PageFooter', 'ReportFooter', 'BottomMargin'];
 // fields = [{ field, sort }]: GroupFields de una cabecera de grupo o SortFields del detalle. Bandas de grupo: { level, union }. Level 0 = el grupo más interior (junto al detalle);
 // la cabecera y el pie de un grupo comparten Level. attrs = atributos que el diseñador no edita, conservados al abrir.
+// Sub-informe (DetailReportBand): { level, dataMember, source (nombre de la fuente), bands: [...] } con sus propias bandas dentro.
 const mkBand = (type, height, extra) => ({ type, name: type, height, controls: [], attrs: [], ...(type === 'Detail' || type === 'GroupHeader' ? { fields: [] } : {}), ...extra });
 const bandSort = (a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type) || (a.type === 'GroupHeader' ? b.level - a.level : a.level - b.level) || 0;
 const SORTS = { Ascending: '', Descending: ' desc', None: ' sin orden' };
@@ -208,7 +210,7 @@ function dsFields(ds) {
   if (ds?.fields) return ds.fields.map(f => f.name);
   if (!ds?.schema) return [];
   let n = ds.schema;
-  for (const part of (ds.dataMember ? ds.dataMember.split('.') : [])) n = n.children.find(k => k.name === part);
+  for (const part of (ds.dataMember ? ds.dataMember.split('.') : [])) n = n?.children.find(k => k.name === part);
   const walk = (n, prefix) => n.children.flatMap(k => k.nodeType === 'Property' ? [prefix + k.name] : k.nodeType === 'Object' ? walk(k, prefix + k.name + '.') : []);
   return n ? walk(n, '') : [];
 }
@@ -324,20 +326,23 @@ function toRepx(r) {
     }
     return item(i + 1, a, inner);
   };
-  const bandXml = (b, i) => {
+  const bandXml = (b, i, pad = '    ') => {
     running = RUNNING[b.type];
-    const a = `Ref="${++ref}" ControlType="${b.type}Band" Name="${esc(b.name)}"${b.union && b.union !== 'None' ? ` GroupUnion="${b.union}"` : ''}${b.level ? ` Level="${b.level}"` : ''}`
-      + b.attrs.map(([k, v]) => ` ${k}="${esc(v)}"`).join('') + ` HeightF="${b.height}"`;
-    const parts = [];
+    const det = b.type === 'DetailReport', src = det ? srcRef.get(b.source) : null;
+    const a = `Ref="${++ref}" ControlType="${b.type}Band" Name="${esc(b.name)}"${b.union && b.union !== 'None' ? ` GroupUnion="${b.union}"` : ''}${b.level || det ? ` Level="${b.level}"` : ''}`
+      + (det ? `${b.dataMember ? ` DataMember="${esc(b.dataMember)}"` : ''}${src != null ? ` DataSource="#Ref-${src}"` : ''}` : '')
+      + b.attrs.map(([k, v]) => ` ${k}="${esc(v)}"`).join('') + (det ? '' : ` HeightF="${b.height}"`);
     const tag = b.type === 'Detail' ? 'SortFields' : 'GroupFields';
-    if (b.fields?.length) parts.push(`      <${tag}>\n${b.fields.map((f, j) => `        <Item${j + 1} Ref="${++ref}" FieldName="${esc(f.field)}"${f.sort !== 'Ascending' ? ` SortOrder="${f.sort}"` : ''} />`).join('\n')}\n      </${tag}>`);
-    if (b.controls.length) parts.push(`      <Controls>\n${b.controls.map((c, j) => '        ' + ctlXml(c, j)).join('\n')}\n      </Controls>`);
-    return parts.length ? `    <Item${i + 1} ${a}>\n${parts.join('\n')}\n    </Item${i + 1}>` : `    <Item${i + 1} ${a} />`;
+    const parts = [];
+    if (b.fields?.length) parts.push(`${pad}  <${tag}>\n${b.fields.map((f, j) => `${pad}    <Item${j + 1} Ref="${++ref}" FieldName="${esc(f.field)}"${f.sort !== 'Ascending' ? ` SortOrder="${f.sort}"` : ''} />`).join('\n')}\n${pad}  </${tag}>`);
+    if (b.controls.length) parts.push(`${pad}  <Controls>\n${b.controls.map((c, j) => pad + '    ' + ctlXml(c, j)).join('\n')}\n${pad}  </Controls>`);
+    if (det && b.bands.length) parts.push(`${pad}  <Bands>\n${b.bands.map((x, j) => bandXml(x, j, pad + '    ')).join('\n')}\n${pad}  </Bands>`);
+    return parts.length ? `${pad}<Item${i + 1} ${a}>\n${parts.join('\n')}\n${pad}</Item${i + 1}>` : `${pad}<Item${i + 1} ${a} />`;
   };
   return `<?xml version="1.0" encoding="utf-8"?>
 <XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}"${r.ds ? `${r.ds.dataMember ? ` DataMember="${esc(r.ds.dataMember)}"` : ''} DataSource="#Ref-0"` : ''}${r.filter ? ` FilterString="${esc(r.filter)}"` : ''} Font="Arial, 9.75pt">${paramsXml}
   <Bands>
-${r.bands.map(bandXml).join('\n')}
+${r.bands.map((b, i) => bandXml(b, i)).join('\n')}
   </Bands>${srcRef.size ? '\n  <ComponentStorage>\n' + [...(r.ds ? [r.ds] : []), ...r.sources].map((d, i) => {
     const it = dsItem(d, short, r.params);
     return `    <Item${i + 1} Ref="${srcRef.get(dsName(d))}" ObjectType="${esc(it.objectType)}" Name="${esc(it.name)}" Base64="${it.base64}" />`;
@@ -383,16 +388,21 @@ function fromRepx(xml) {
   r.pageWidth = +root.getAttribute('PageWidth') || 850;
   r.pageHeight = +root.getAttribute('PageHeight') || 1100;
   if (root.getAttribute('Margins')) r.margins = pair(root.getAttribute('Margins')).slice(0, 4);
-  r.bands = [];
-  for (const b of kids(root, 'Bands')) {
+  const details = []; // sub-informes: su DataSource se traduce a nombre de fuente al final
+  const parseBands = el => { const out = [];
+  for (const b of kids(el, 'Bands')) {
     const type = (b.getAttribute('ControlType') || '').replace(/Band$/, '');
-    if (!BANDS.includes(type)) { skipped++; continue; } // ponytail: sub-informes (DetailReportBand) no soportados
-    const known = ['Ref', 'ControlType', 'Name', 'HeightF', 'Level', 'GroupUnion'];
+    if (!BANDS.includes(type)) { skipped++; continue; } // ponytail: SubBand y otras bandas raras no soportadas
+    const known = ['Ref', 'ControlType', 'Name', 'HeightF', 'Level', 'GroupUnion', ...(type === 'DetailReport' ? ['DataMember', 'DataSource'] : [])];
     // sin HeightF = valor por defecto: los márgenes miden lo que Margins; ponytail: 100 para el resto, no comprobado en DevExpress
     const height = b.hasAttribute('HeightF') ? +b.getAttribute('HeightF') : type === 'TopMargin' ? r.margins[2] : type === 'BottomMargin' ? r.margins[3] : 100;
     const band = mkBand(type, height, { name: b.getAttribute('Name') || type,
       attrs: [...b.attributes].filter(x => !known.includes(x.name)).map(x => [x.name, x.value]) });
     if (type.startsWith('Group')) Object.assign(band, { level: +b.getAttribute('Level') || 0, union: b.getAttribute('GroupUnion') || 'None' });
+    if (type === 'DetailReport') {
+      Object.assign(band, { level: +b.getAttribute('Level') || 0, dataMember: b.getAttribute('DataMember') || '', source: byRef(b.getAttribute('DataSource')), bands: parseBands(b) });
+      details.push(band);
+    }
     if (type === 'GroupHeader' || type === 'Detail') band.fields = [...kids(b, type === 'Detail' ? 'SortFields' : 'GroupFields')].map(f => ({ field: f.getAttribute('FieldName') || '', sort: f.getAttribute('SortOrder') || 'Ascending' }));
     for (const c of kids(b, 'Controls')) {
       const t = c.getAttribute('ControlType');
@@ -425,9 +435,10 @@ function fromRepx(xml) {
       }
       band.controls.push(ctl);
     }
-    r.bands.push(band);
+    out.push(band);
   }
-  r.bands.sort(bandSort);
+  return out.sort(bandSort); };
+  r.bands = parseBands(root);
   // Todas las fuentes de datos (elementos con Base64): la del informe es la principal, el resto son para las listas
   const mainItem = byRef(root.getAttribute('DataSource'));
   const parsed = new Map(storage.filter(i => i.getAttribute('Base64') != null).map(i =>
@@ -435,6 +446,7 @@ function fromRepx(xml) {
   r.ds = mainItem && parsed.get(mainItem) || null;
   r.sources = [...parsed].filter(([i]) => i !== mainItem).map(([, d]) => d);
   for (const p of r.params) if (p.lookup) p.lookup.source = dsName(parsed.get(p.lookup.source));
+  for (const d of details) d.source = parsed.has(d.source) ? dsName(parsed.get(d.source)) : ''; // ponytail: un DataSource que no es una fuente con Base64 se pierde
   return { report: r, skipped };
 }
 
@@ -469,11 +481,12 @@ function render() {
   page.style.width = contentWidth() + 'px';
   page.style.marginLeft = 'max(120px, calc(50% - ' + contentWidth() / 2 + 'px))';
   page.innerHTML = '';
-  for (const band of report.bands) {
-    const bEl = document.createElement('div');
-    bEl.className = 'band' + (band.type.endsWith('Margin') ? ' margin' : '') + (sel?.band === band && !sel.ctl ? ' sel' : '');
-    bEl.style.height = band.height + 'px';
-    const label = esc(band.name + (band.fields?.length ? ': ' + band.fields.map(f => f.field).join(', ') : ''));
+  for (const { band, depth } of flatBands()) {
+    const bEl = document.createElement('div'), det = band.type === 'DetailReport';
+    bEl.className = 'band' + (band.type.endsWith('Margin') ? ' margin' : '') + (det ? ' subreport' : '') + (sel?.band === band && !sel.ctl ? ' sel' : '');
+    bEl.style.height = (det ? 18 : band.height) + 'px';
+    if (depth) bEl.style.boxShadow = `inset ${depth * 4}px 0 #9bb7e0`; // las bandas de un sub-informe llevan una barra a la izquierda
+    const label = esc(band.name + (det ? ': ' + (band.dataMember || '(sin datos)') : band.fields?.length ? ': ' + band.fields.map(f => f.field).join(', ') : ''));
     bEl.innerHTML = `<div class="band-label" title="${label}">${label}</div>`;
     bEl.onpointerdown = e => { if (e.target === bEl || e.target.className === 'band-label') select({ band }); };
     for (const c of band.controls) {
@@ -540,24 +553,56 @@ function field(label, obj, key, type = 'text', opts) {
 
 // ---------- Grupos ----------
 const $ = id => document.getElementById(id);
+// Bandas en orden de pantalla, con las de cada sub-informe detrás de él: [{ band, depth, parent }]
+const flatBands = (list = report.bands, depth = 0, parent = null) =>
+  list.flatMap(band => [{ band, depth, parent }, ...(band.bands ? flatBands(band.bands, depth + 1, band) : [])]);
+const listOf = band => flatBands().find(x => x.band === band)?.parent?.bands || report.bands; // lista que contiene la banda
+const ctxOf = band => band?.type === 'DetailReport' ? band : flatBands().find(x => x.band === band)?.parent || null; // sub-informe de la banda
+function ctxFields(band) { // campos disponibles en una banda: los de la fuente del informe o los de su sub-informe
+  const d = ctxOf(band);
+  if (!d) return dsFields(report.ds);
+  const src = allSources().find(s => dsName(s) === d.source);
+  if (!src || src.raw) return [];
+  return src.kind === 'sql' ? (d.dataMember === src.queryName ? dsFields(src) : []) : dsFields({ ...src, dataMember: d.dataMember });
+}
 function uniqueName(base) { // nombre libre entre bandas y controles (DevExpress los exige únicos)
-  const used = new Set(report.bands.flatMap(b => [b.name, ...b.controls.map(c => c.name)]));
+  const used = new Set(flatBands().flatMap(({ band: b }) => [b.name, ...b.controls.map(c => c.name)]));
   let n = 1; while (used.has(base + n)) n++; return base + n;
 }
-function addGroup() { // grupo nuevo como el más interior: Level 0, los demás suben un nivel
-  for (const b of report.bands) if (b.level != null) b.level++;
-  const h = mkBand('GroupHeader', 30, { name: uniqueName('GroupHeader'), level: 0, union: 'None', fields: [] });
-  report.bands.push(h); report.bands.sort(bandSort); return h;
+const isGroup = b => b.type.startsWith('Group');
+function addGroup(list) { // grupo nuevo como el más interior: Level 0, los demás suben un nivel
+  for (const b of list) if (isGroup(b)) b.level++;
+  const h = mkBand('GroupHeader', 30, { name: uniqueName('GroupHeader'), level: 0, union: 'None' });
+  list.push(h); list.sort(bandSort); return h;
 }
-const footerOf = h => report.bands.find(b => b.type === 'GroupFooter' && b.level === h.level);
+function addDetailReport(list) { // sub-informe nuevo, detrás de los que ya hay en esa lista, con su banda de detalle
+  const d = mkBand('DetailReport', 0, { name: uniqueName('DetailReport'), level: list.filter(b => b.type === 'DetailReport').length,
+    dataMember: '', source: report.ds ? dsName(report.ds) : '', bands: [] });
+  d.bands.push(mkBand('Detail', 30, { name: uniqueName('Detail') }));
+  list.push(d); list.sort(bandSort); return d;
+}
+const footerOf = h => listOf(h).find(b => b.type === 'GroupFooter' && b.level === h.level);
 function moveGroup(h, dir) { // +1 = más exterior; intercambia el nivel con el grupo vecino (cabeceras y pies)
-  const a = h.level, to = a + dir;
-  if (to < 0 || !report.bands.some(b => b.type === 'GroupHeader' && b.level === to)) return;
-  for (const b of report.bands) if (b.level === a) b.level = to; else if (b.level === to) b.level = a;
-  report.bands.sort(bandSort); select({ band: h });
+  const list = listOf(h), a = h.level, to = a + dir;
+  if (to < 0 || !list.some(b => b.type === 'GroupHeader' && b.level === to)) return;
+  for (const b of list.filter(isGroup)) if (b.level === a) b.level = to; else if (b.level === to) b.level = a;
+  list.sort(bandSort); select({ band: h });
+}
+function detailReportProps(d) {
+  const src = allSources().find(s => dsName(s) === d.source), choices = (memberChoices(src) || []).filter(Boolean);
+  return {
+    html: `<label>Fuente de datos</label><select id="dr_src"><option value="">(ninguna)</option>${allSources().map(dsName).map(n => `<option ${n === d.source ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+      <label>Datos del detalle (DataMember, p. ej. Pedidos.Lineas)</label><input id="dr_member" list="dr_list" value="${esc(d.dataMember)}">
+      <datalist id="dr_list">${choices.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <p style="color:#666;font-size:11px">Se imprime una vez por cada fila del informe que lo contiene. Los campos [..] de sus bandas son los de estos datos.</p>`,
+    bind: () => {
+      $('dr_src').onchange = ev => { d.source = ev.target.value; select({ band: d }); };
+      $('dr_member').onchange = ev => { d.dataMember = ev.target.value.trim(); select({ band: d }); };
+    },
+  };
 }
 function fieldsProp(b, label) {
-  const avail = dsFields(report.ds);
+  const avail = ctxFields(b);
   return {
     html: `<label>${label}: un campo por línea (añade " desc" o " sin orden")</label><textarea id="g_fields" rows="3" style="font:12px monospace">${esc(groupFieldsText(b.fields))}</textarea>
       ${avail.length ? `<p style="color:#666;font-size:11px">Campos: ${esc(avail.join(', '))}</p>` : ''}`,
@@ -642,30 +687,36 @@ function showProps() {
       },
     }, field('o URL / =[Campo]', c, 'url'), field('Ajuste', c, 'sizing', 'text', SIZING));
     const moveTo = { band: sel.band.name };
-    const bf = field('Banda', moveTo, 'band', 'text', report.bands.map(b => esc(b.name)));
+    const targets = flatBands().map(x => x.band).filter(b => b.type !== 'DetailReport');
+    const bf = field('Banda', moveTo, 'band', 'text', targets.map(b => esc(b.name)));
     fs.push({ html: bf.html, bind: () => document.getElementById('f_band').onchange = ev => {
-      const to = report.bands.find(b => b.name === ev.target.value);
+      const to = targets.find(b => b.name === ev.target.value);
       sel.band.controls.splice(sel.band.controls.indexOf(c), 1); to.controls.push(c);
       c.y = Math.max(0, Math.min(c.y, to.height - c.h)); select({ band: to, ctl: c });
     } });
   } else if (sel?.band) {
-    const b = sel.band;
-    fs = [field(`Alto de ${esc(b.name)}`, b, 'height', 'number')];
+    const b = sel.band, det = b.type === 'DetailReport', inSub = !!ctxOf(b);
+    fs = det ? [detailReportProps(b)] : [field(`Alto de ${esc(b.name)}`, b, 'height', 'number')];
     if (b.type === 'GroupHeader') fs.push(...groupProps(b));
     if (b.type === 'Detail') fs.push(fieldsProp(b, 'Ordenar el detalle por'));
     if (b.type === 'GroupFooter') fs.push(field('Mantener junto a', b, 'union', 'text', ['None', 'WholePage', 'WithLastDetail']));
-    const missing = BANDS.filter(t => !t.startsWith('Group') && !report.bands.some(x => x.type === t));
-    fs.push({ html: `<label>Añadir banda</label><select id="addBand"><option></option><option value="group">Grupo nuevo (GroupHeader, el más interior)</option>${missing.map(t => `<option>${t}</option>`).join('')}</select>`,
+    // las bandas nuevas van a la lista de la banda elegida; si es un sub-informe, dentro de él
+    const into = det ? b.bands : listOf(b), where = det || inSub ? ' (en ' + esc(ctxOf(b).name) + ')' : '';
+    const allowed = into === report.bands ? BANDS : ['ReportHeader', 'Detail', 'ReportFooter'];
+    const missing = allowed.filter(t => !t.startsWith('Group') && t !== 'DetailReport' && !into.some(x => x.type === t));
+    fs.push({ html: `<label>Añadir banda${where}</label><select id="addBand"><option></option><option value="group">Grupo nuevo (GroupHeader, el más interior)</option><option value="sub">Sub-informe (DetailReport)</option>${missing.map(t => `<option>${t}</option>`).join('')}</select>`,
       bind: () => document.getElementById('addBand').onchange = ev => {
-        if (ev.target.value === 'group') return select({ band: addGroup() });
-        report.bands.push(mkBand(ev.target.value, 30)); report.bands.sort(bandSort); render(); showProps();
+        const v = ev.target.value;
+        if (v === 'group') return select({ band: addGroup(into) });
+        if (v === 'sub') return select({ band: addDetailReport(into) });
+        into.push(mkBand(v, 30, { name: into === report.bands ? v : uniqueName(v) })); into.sort(bandSort); render(); showProps();
       } });
-    if (!['Detail', 'TopMargin', 'BottomMargin'].includes(b.type))
-      fs.push({ html: `<p><button id="delBand">${b.type === 'GroupHeader' ? 'Quitar grupo (cabecera y pie)' : 'Quitar banda'}</button></p>`, bind: () => document.getElementById('delBand').onclick = () => {
-        if (b.type === 'GroupHeader') { // quita también su pie y cierra el hueco de niveles
-          report.bands = report.bands.filter(x => x !== b && !(x.type === 'GroupFooter' && x.level === b.level));
-          for (const x of report.bands) if (x.level > b.level) x.level--;
-        } else report.bands.splice(report.bands.indexOf(b), 1);
+    if (!['TopMargin', 'BottomMargin'].includes(b.type) && !(b.type === 'Detail' && !inSub))
+      fs.push({ html: `<p><button id="delBand">${b.type === 'GroupHeader' ? 'Quitar grupo (cabecera y pie)' : det ? 'Quitar sub-informe (y sus bandas)' : 'Quitar banda'}</button></p>`, bind: () => document.getElementById('delBand').onclick = () => {
+        const list = listOf(b);
+        for (const x of [b, b.type === 'GroupHeader' && footerOf(b)]) if (x) list.splice(list.indexOf(x), 1);
+        // cierra el hueco de niveles: grupos con grupos, sub-informes con sub-informes
+        if (b.type === 'GroupHeader' || det) for (const x of list) if ((det ? x.type === 'DetailReport' : isGroup(x)) && x.level > b.level) x.level--;
         select(null);
       } });
   } else {
@@ -866,7 +917,7 @@ function dsPanel() {
 
 // Lista de campos: clic = pone [campo] en la etiqueta o celda seleccionada, o crea una etiqueta en el detalle
 function renderFields() {
-  const el = document.getElementById('fields'), fields = dsFields(report.ds).map(f => '=[' + f + ']');
+  const el = document.getElementById('fields'), fields = ctxFields(sel?.band).map(f => '=[' + f + ']');
   const items = [...fields, ...report.params.map(p => '=?' + p.name)];
   el.innerHTML = (fields.length ? '' : `<p style="color:#666;font-size:11px">${report.ds?.raw ? 'Campos no disponibles para esta fuente: escribe =[Campo] a mano.' : 'Añade una fuente de datos en "Propiedades y datos".'}</p>`)
     + items.map(x => `<div title="Clic para insertar">${esc(x.startsWith('=?') ? x.slice(1) : x.slice(2, -1))}</div>`).join('');
@@ -877,7 +928,7 @@ function insertField(ex) {
   if (c?.type === 'XRLabel') c.text = ex;
   else if (c?.type === 'XRTable' && cellSel?.c === c) c.rows[cellSel.i].cells[cellSel.j].text = ex;
   else if (c?.type === 'XRPictureBox') { c.url = ex; c.src = ''; }
-  else { addControl('XRLabel', report.bands.find(b => b.type === 'Detail')).text = ex; }
+  else { const d = ctxOf(sel?.band); addControl('XRLabel', (d ? d.bands : report.bands).find(b => b.type === 'Detail')).text = ex; }
   select(sel);
 }
 
@@ -888,6 +939,7 @@ function select(s) { sel = s; render(); showProps(); renderFields(); }
 let counter = 0;
 document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addControl(b.dataset.add));
 function addControl(type, band = sel?.band || report.bands.find(b => b.type === 'Detail') || report.bands[0]) {
+  if (band.type === 'DetailReport') band = band.bands.find(b => b.type === 'Detail') || band.bands.find(b => b.type !== 'DetailReport') || band.bands[0]; // ponytail: sub-informe sin bandas propias no admite controles
   const c = { type, name: type.slice(2).toLowerCase() + ++counter, x: 0, y: 0, w: type === 'XRLine' ? 200 : 100, h: type === 'XRLine' ? 5 : 23, text: type === 'XRLabel' ? 'Etiqueta' : '', fontSize: 9.75, bold: false, align: 'TopLeft' };
   if (type === 'XRPanel') { c.w = 200; c.h = Math.min(50, band.height); }
   if (type === 'XRTable') { c.w = 300; c.h = 50; c.rows = []; c.cols = []; resizeTable(c, 2, 3); }
@@ -908,7 +960,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; select(null);
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros con valor calculado...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, códigos de barras, subinformes externos XRSubreport, parámetros con valor calculado...). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };

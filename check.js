@@ -168,7 +168,7 @@ const assert = require('assert');
   await page.selectOption('#ds_pick', '0');
 
   // bandas de grupo: dos grupos, pie con total, orden de niveles
-  const selBand = name => page.evaluate(n => select({ band: report.bands.find(b => b.name === n) }), name);
+  const selBand = name => page.evaluate(n => select({ band: flatBands().map(x => x.band).find(b => b.name === n) }), name);
   await selBand('Detail');
   await page.selectOption('#addBand', 'group');
   await page.fill('#g_fields', 'Pais\nCiudad desc'); await page.dispatchEvent('#g_fields', 'change');
@@ -191,6 +191,26 @@ const assert = require('assert');
   await selBand('GroupHeader1'); await page.click('#delBand');
   assert.strictEqual(await order(), 'TopMargin ReportHeader PageHeader GroupHeader2:0 Detail PageFooter BottomMargin');
   assert.ok((await roundTrip()).same);
+
+  // sub-informes (DetailReportBand): bandas propias, grupos dentro, niveles, campos de sus datos
+  await selBand('Detail'); await page.selectOption('#addBand', 'sub');
+  await page.fill('#dr_member', 'Products.Lineas'); await page.dispatchEvent('#dr_member', 'change');
+  await selBand('Detail1'); await page.selectOption('#addBand', 'group');            // grupo dentro del sub-informe
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.name === 'DetailReport1').bands.map(b => b.name).join(' ')), 'GroupHeader1 Detail1');
+  await page.evaluate(() => { select({ band: report.bands.find(b => b.name === 'DetailReport1') }); addControl('XRLabel').text = '=[Cantidad]'; });
+  await selBand('Detail'); await page.selectOption('#addBand', 'sub');                // segundo sub-informe: Level 1
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(rt.x, /\n    <Item\d+ Ref="\d+" ControlType="DetailReportBand" Name="DetailReport1" Level="0" DataMember="Products.Lineas" DataSource="#Ref-0">\n      <Bands>\n        <Item1 Ref="\d+" ControlType="GroupHeaderBand" Name="GroupHeader1" HeightF="30" \/>\n        <Item2 Ref="\d+" ControlType="DetailBand" Name="Detail1" HeightF="30">\n          <Controls>\n            <Item1 [^\n]*Expression="\[Cantidad\]" \/><\/ExpressionBindings><\/Item1>\n          <\/Controls>\n        <\/Item2>\n      <\/Bands>\n    <\/Item\d+>\n    <Item\d+ Ref="\d+" ControlType="DetailReportBand" Name="DetailReport2" Level="1" DataSource="#Ref-0">/);
+  await selBand('DetailReport1'); await page.click('#delBand');
+  assert.strictEqual(await page.evaluate(() => report.bands.filter(b => b.type === 'DetailReport').map(b => b.name + ':' + b.level).join()), 'DetailReport2:0');
+  // campos del sub-informe con una fuente JSON: los de la lista anidada
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const data = { pedidos: [{ id: 1, lineas: [{ producto: 'a', cantidad: 2 }] }] };
+    report.ds = { name: 'json1', json: JSON.stringify(data), connectionName: '', schema: jsonSchema(data), dataMember: 'pedidos' };
+    const d = report.bands.find(b => b.type === 'DetailReport'); d.source = 'json1'; d.dataMember = 'pedidos.lineas';
+    return [ctxFields(report.bands.find(b => b.type === 'Detail')), ctxFields(d.bands[0])];
+  }), [['id'], ['producto', 'cantidad']]);
 
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);
