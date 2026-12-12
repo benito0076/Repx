@@ -20,6 +20,10 @@
   .ctl { position: absolute; border: 1px dotted #99a; overflow: hidden; cursor: move; padding: 0 2px; white-space: nowrap; display: flex; align-items: center; user-select: none; }
   .ctl.XRLine { border: none; } .ctl.XRLine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #000; }
   .ctl.XRPanel { border: 1px solid #000; }
+  .ctl.XRTable > span, .ctl.XRPictureBox > span { width: 100%; height: 100%; display: flex; flex-direction: column; margin: 0 -2px; }
+  .tr { display: flex; min-height: 0; } .td { border: .5px solid #000; overflow: hidden; padding: 0 2px; display: flex; align-items: center; }
+  .ctl.XRPictureBox { border-style: dashed; } .ctl em { color: #888; font-size: 11px; margin: auto; }
+  #props .cells { display: grid; gap: 2px; }
   .ctl.sel { outline: 2px solid #2b6cff; z-index: 2; }
   .ctl .rz { position: absolute; right: 0; bottom: 0; width: 8px; height: 8px; background: #2b6cff; cursor: nwse-resize; }
   .ctl.expr { color: #0a6; }
@@ -37,6 +41,8 @@
   <button data-add="XRLabel">Etiqueta</button>
   <button data-add="XRLine">Línea</button>
   <button data-add="XRPanel">Panel / recuadro</button>
+  <button data-add="XRTable">Tabla</button>
+  <button data-add="XRPictureBox">Imagen</button>
   <h3>Informe</h3>
   <button id="reportProps">Propiedades del informe</button>
   <p style="color:#666;font-size:11px">Texto que empieza por <b>=</b> se guarda como expresión, p. ej. <code>=[Cliente]</code>. Supr borra el control.</p>
@@ -47,6 +53,16 @@
 <script>
 const BANDS = ['TopMargin', 'ReportHeader', 'PageHeader', 'Detail', 'PageFooter', 'ReportFooter', 'BottomMargin'];
 const GRID = 5;
+const CONTROLS = ['XRLabel', 'XRLine', 'XRPanel', 'XRTable', 'XRPictureBox'];
+const SIZING = ['Normal', 'ZoomImage', 'StretchImage', 'Squeeze', 'CenterImage', 'AutoSize', 'Tile'];
+const FIT = { ZoomImage: 'contain', StretchImage: 'fill', Squeeze: 'scale-down' };
+const show = t => t.startsWith('=') ? '[' + t.slice(1).replace(/^\[|\]$/g, '') + ']' : t;
+function resizeTable(c, nr, nc) {
+  nr = Math.max(1, nr | 0); nc = Math.max(1, nc | 0);
+  while (c.rows.length < nr) c.rows.push({ w: 1, cells: [] });
+  c.rows.length = nr;
+  for (const r of c.rows) { while (r.cells.length < nc) r.cells.push({ text: '', w: 1 }); r.cells.length = nc; }
+}
 const snap = v => Math.round(v / GRID) * GRID;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -64,17 +80,38 @@ let report = newReport(), sel = null; // sel = {band} o {band, ctl}
 function toRepx(r) {
   let ref = 1;
   const v = r.version, short = v.split('.').slice(0, 2).join('.');
+  const exprXml = (prop, text) => `<ExpressionBindings><Item1 Ref="${++ref}" EventName="BeforePrint" PropertyName="${prop}" Expression="${esc(text.slice(1))}" /></ExpressionBindings>`;
+  const font = c => `Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}"`;
+  const item = (i, a, inner) => inner ? `<Item${i} ${a}>${inner}</Item${i}>` : `<Item${i} ${a} />`;
+  const cellXml = (c, cell, i, j) => {
+    let a = `Ref="${++ref}" ControlType="XRTableCell" Name="${esc(c.name)}_r${i + 1}c${j + 1}" Weight="${cell.w}" Padding="2,2,0,0,100"`;
+    if (!cell.text.startsWith('=')) return item(j + 1, a + ` Text="${esc(cell.text)}"`);
+    return item(j + 1, a, exprXml('Text', cell.text));
+  };
   const ctlXml = (c, i) => {
     let a = `Ref="${++ref}" ControlType="${c.type}" Name="${esc(c.name)}" SizeF="${c.w},${c.h}" LocationFloat="${c.x}, ${c.y}"`;
     let inner = '';
     if (c.type === 'XRLabel') {
       const isExpr = c.text.startsWith('=');
-      a += ` Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}" TextAlignment="${c.align}" Padding="2,2,0,0,100"`;
-      if (isExpr) inner = `<ExpressionBindings><Item1 Ref="${++ref}" EventName="BeforePrint" PropertyName="Text" Expression="${esc(c.text.slice(1))}" /></ExpressionBindings>`;
+      a += ` ${font(c)} TextAlignment="${c.align}" Padding="2,2,0,0,100"`;
+      if (isExpr) inner = exprXml('Text', c.text);
       else a += ` Text="${esc(c.text)}"`;
     }
     if (c.type === 'XRPanel') a += ' Borders="All"';
-    return inner ? `<Item${i + 1} ${a}>${inner}</Item${i + 1}>` : `<Item${i + 1} ${a} />`;
+    if (c.type === 'XRTable') {
+      a += ` Borders="All" ${font(c)}`;
+      inner = '<Rows>' + c.rows.map((row, r) => {
+        const rowRef = ++ref; // el Ref de la fila va antes que los de sus celdas
+        return `<Item${r + 1} Ref="${rowRef}" ControlType="XRTableRow" Name="${esc(c.name)}_r${r + 1}" Weight="${row.w}"><Cells>${row.cells.map((cell, k) => cellXml(c, cell, r, k)).join('')}</Cells></Item${r + 1}>`;
+      }).join('') + '</Rows>';
+    }
+    if (c.type === 'XRPictureBox') {
+      a += ` Sizing="${c.sizing}"`;
+      if (c.url.startsWith('=')) inner = exprXml('ImageUrl', c.url);
+      else if (c.url) a += ` ImageUrl="${esc(c.url)}"`;
+      else if (c.src) { const [, mime, b64] = c.src.match(/^data:([^;,]+)[^,]*,(.*)$/); a += ` ImageSource="${mime.includes('svg') ? 'svg' : 'img'},${b64}"`; }
+    }
+    return item(i + 1, a, inner);
   };
   const bandXml = (b, i) => {
     const a = `Ref="${++ref}" ControlType="${b.type}Band" Name="${b.type}" HeightF="${b.height}"`;
@@ -97,6 +134,10 @@ function fromRepx(xml) {
   const root = doc.documentElement;
   if (root.nodeName !== 'XtraReportsLayoutSerializer') throw new Error('No es un .repx en formato XML (los .repx antiguos en código C# no se pueden abrir).');
   const pair = s => (s || '0,0').split(',').map(Number);
+  const readText = (el, prop = 'Text') => {
+    const expr = [...kids(el, 'ExpressionBindings')].find(e => e.getAttribute('PropertyName') === prop);
+    return expr ? '=' + expr.getAttribute('Expression') : (el.getAttribute(prop) || '');
+  };
   const kids = (el, name) => [...(el.children)].find(e => e.nodeName === name)?.children || [];
   let skipped = 0;
   const r = newReport();
@@ -112,16 +153,24 @@ function fromRepx(xml) {
     const band = { type, height: +b.getAttribute('HeightF') || 30, controls: [] };
     for (const c of kids(b, 'Controls')) {
       const t = c.getAttribute('ControlType');
-      if (!['XRLabel', 'XRLine', 'XRPanel'].includes(t)) { skipped++; continue; } // ponytail: tablas, imágenes, etc. se omiten
+      if (!CONTROLS.includes(t)) { skipped++; continue; } // ponytail: gráficos, códigos de barras, sub-informes, etc. se omiten
       const [w, h] = pair(c.getAttribute('SizeF')), [x, y] = pair(c.getAttribute('LocationFloat'));
       const font = c.getAttribute('Font') || '';
-      const expr = [...kids(c, 'ExpressionBindings')].find(e => e.getAttribute('PropertyName') === 'Text');
-      band.controls.push({
-        type: t, name: c.getAttribute('Name') || t, x, y, w, h,
-        text: expr ? '=' + expr.getAttribute('Expression') : (c.getAttribute('Text') || ''),
+      const ctl = {
+        type: t, name: c.getAttribute('Name') || t, x, y, w, h, text: readText(c),
         fontSize: +(font.match(/([\d.]+)pt/) || [, 9.75])[1], bold: /Bold/.test(font),
         align: c.getAttribute('TextAlignment') || 'TopLeft',
-      });
+      };
+      if (t === 'XRTable') ctl.rows = [...kids(c, 'Rows')].map(r => ({
+        w: +r.getAttribute('Weight') || 1,
+        cells: [...kids(r, 'Cells')].map(k => ({ text: readText(k), w: +k.getAttribute('Weight') || 1 })),
+      }));
+      if (t === 'XRPictureBox') {
+        const is = c.getAttribute('ImageSource'), old = c.getAttribute('Image'); // "img,<base64>" / "svg,<base64>"; Image = formato antiguo
+        const [kind, b64] = is ? [is.slice(0, is.indexOf(',')), is.slice(is.indexOf(',') + 1)] : ['img', old];
+        Object.assign(ctl, { src: b64 ? `data:${kind === 'svg' ? 'image/svg+xml' : 'image/png'};base64,${b64}` : '', url: readText(c, 'ImageUrl'), sizing: c.getAttribute('Sizing') || 'Normal' });
+      }
+      band.controls.push(ctl);
     }
     r.bands.push(band);
   }
@@ -134,13 +183,23 @@ const page = document.getElementById('page'), props = document.getElementById('p
 const contentWidth = () => report.pageWidth - report.margins[0] - report.margins[1];
 const flex = { Top: 'flex-start', Middle: 'center', Bottom: 'flex-end', Left: 'flex-start', Center: 'center', Right: 'flex-end', Justify: 'flex-start' };
 
+const place = (el, c) => Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
 function styleCtl(el, c) {
-  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+  place(el, c);
+  const span = el.firstChild;
+  if (c.type === 'XRTable') {
+    Object.assign(span.style, { fontSize: c.fontSize + 'pt', fontWeight: c.bold ? 'bold' : '' });
+    span.innerHTML = c.rows.map(r => `<div class="tr" style="flex:${r.w}">${r.cells.map(k =>
+      `<div class="td" style="flex:${k.w};${k.text.startsWith('=') ? 'color:#0a6' : ''}">${esc(show(k.text))}</div>`).join('')}</div>`).join('');
+  }
+  if (c.type === 'XRPictureBox') span.innerHTML = c.url ? `<em>${esc(show(c.url))}</em>`
+    : c.src ? `<img src="${c.src}" draggable="false" style="width:100%;height:100%;object-fit:${FIT[c.sizing] || 'none'};object-position:${c.sizing === 'CenterImage' ? 'center' : 'left top'}">`
+    : '<em>(sin imagen)</em>';
   if (c.type !== 'XRLabel') return;
   const [, v, h] = c.align.match(/^(Top|Middle|Bottom)(\w+)$/) || [, 'Top', 'Left'];
   Object.assign(el.style, { fontSize: c.fontSize + 'pt', fontWeight: c.bold ? 'bold' : '', alignItems: flex[v], justifyContent: flex[h] });
   el.classList.toggle('expr', c.text.startsWith('='));
-  el.firstChild.textContent = c.text.startsWith('=') ? '[' + c.text.slice(1).replace(/^\[|\]$/g, '') + ']' : c.text;
+  span.textContent = show(c.text);
 }
 
 function render() {
@@ -177,7 +236,7 @@ function drag(e, band, c, el, resize) {
       c.x = Math.min(Math.max(0, snap(o.x + dx)), contentWidth() - c.w);
       c.y = Math.min(Math.max(0, snap(o.y + dy)), Math.max(0, band.height - c.h)); // ponytail: no se mueve entre bandas; cambia "Banda" en propiedades
     }
-    styleCtl(el, c);
+    place(el, c);
   };
   const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); showProps(); };
   addEventListener('pointermove', move); addEventListener('pointerup', up);
@@ -206,6 +265,25 @@ function showProps() {
     fs = [field('Nombre', c, 'name'), field('X', c, 'x', 'number'), field('Y', c, 'y', 'number'), field('Ancho', c, 'w', 'number'), field('Alto', c, 'h', 'number')];
     if (c.type === 'XRLabel') fs.push(field('Texto (=[Campo] para expresión)', c, 'text'), field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'),
       field('Alineación', c, 'align', 'text', ['Top', 'Middle', 'Bottom'].flatMap(v => ['Left', 'Center', 'Right'].map(h => v + h))));
+    if (c.type === 'XRTable') {
+      const nr = c.rows.length, nc = c.rows[0].cells.length;
+      fs.push(field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'), {
+        html: `<label>Filas × columnas</label><div style="display:flex;gap:4px"><input id="t_rows" type="number" min="1" value="${nr}"><input id="t_cols" type="number" min="1" value="${nc}"></div>
+          <label>Celdas (=[Campo] para expresión)</label><div class="cells" style="grid-template-columns:repeat(${nc},1fr)">${c.rows.map((r, i) => r.cells.map((k, j) => `<input id="cell_${i}_${j}" value="${esc(k.text)}">`).join('')).join('')}</div>`,
+        bind: () => {
+          const dims = () => { resizeTable(c, +t_rows.value, +t_cols.value); render(); showProps(); };
+          t_rows.onchange = t_cols.onchange = dims;
+          c.rows.forEach((r, i) => r.cells.forEach((k, j) => document.getElementById(`cell_${i}_${j}`).oninput = ev => { k.text = ev.target.value; render(); }));
+        },
+      }); // ponytail: los anchos relativos (Weight) se conservan al importar pero no se editan aquí
+    }
+    if (c.type === 'XRPictureBox') fs.push({
+      html: '<label>Imagen incrustada</label><input id="p_file" type="file" accept="image/*">',
+      bind: () => p_file.onchange = () => {
+        const f = p_file.files[0]; if (!f?.size) return;
+        const rd = new FileReader(); rd.onload = () => { c.src = rd.result; c.url = ''; render(); showProps(); }; rd.readAsDataURL(f);
+      },
+    }, field('o URL / =[Campo]', c, 'url'), field('Ajuste', c, 'sizing', 'text', SIZING));
     const moveTo = { band: sel.band.type };
     const bf = field('Banda', moveTo, 'band', 'text', report.bands.map(b => b.type));
     fs.push({ html: bf.html, bind: () => document.getElementById('f_band').onchange = ev => {
@@ -244,6 +322,9 @@ document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
   const type = b.dataset.add;
   const c = { type, name: type.slice(2).toLowerCase() + ++counter, x: 0, y: 0, w: type === 'XRLine' ? 200 : 100, h: type === 'XRLine' ? 5 : 23, text: type === 'XRLabel' ? 'Etiqueta' : '', fontSize: 9.75, bold: false, align: 'TopLeft' };
   if (type === 'XRPanel') { c.w = 200; c.h = Math.min(50, band.height); }
+  if (type === 'XRTable') { c.w = 300; c.h = 50; c.rows = []; resizeTable(c, 2, 3); }
+  if (type === 'XRPictureBox') Object.assign(c, { w: 100, h: 100, src: '', url: '', sizing: 'ZoomImage' });
+  band.height = Math.max(band.height, c.h);
   band.controls.push(c); select({ band, ctl: c });
 });
 document.getElementById('new').onclick = () => { if (confirm('¿Descartar el informe actual?')) { report = newReport(); select(null); } };
