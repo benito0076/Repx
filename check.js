@@ -125,6 +125,7 @@ const assert = require('assert');
   await page.click('#ds_qdetect'); // @minPrice ya está enlazado a precioMin: no debe crear otro parámetro
   assert.deepStrictEqual(await page.locator('[id^=pn_]').evaluateAll(es => es.map(e => e.value)), ['precioMin', 'desde', 'cats']);
   await page.selectOption('#pt_2', 'Int32'); await page.check('#pm_2');
+  await page.selectOption('#pk_2', 'static');
   await page.fill('#pl_2', '1 = Bebidas\n2 = Lácteos\n3'); await page.dispatchEvent('#pl_2', 'change');
   await page.fill('#pv_2', '1|3'); await page.check('#pan_2');
   assert.match(await page.locator('#props').innerText(), /STRING_SPLIT\(@cats, ','\)/); // pista bajo @cats
@@ -142,6 +143,30 @@ const assert = require('assert');
   rt = await roundTrip();
   assert.ok(rt.same);
   assert.match(sqlOf(rt.x), /<Query Type="SelectQuery" Name="Products"><Tables><Table Name="Products" \/><\/Tables><Columns><Column Table="Products" Name="ProductID" \/><Column Table="Products" Name="Nombre" \/><\/Columns><\/Query>/);
+  // lista de valores desde otra fuente de datos (DynamicListLookUpSettings)
+  await page.click('#ds_add');
+  assert.strictEqual(await page.inputValue('#ds_name'), 'sqlDataSource2');
+  await page.fill('#ds_text', 'SELECT CategoryID, CategoryName FROM Categories'); await page.click('#ds_detect');
+  await page.selectOption('#pk_2', 'dyn');
+  await page.selectOption('#pksource_2', 'sqlDataSource2');
+  await page.selectOption('#pkvalueMember_2', 'CategoryID'); await page.selectOption('#pkdisplayMember_2', 'CategoryName');
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.doesNotMatch(rt.x, /StaticListLookUpSettings/);
+  const dynRef = rt.x.match(/Description="cats" ValueSourceSettings="#Ref-(\d+)"/)[1];
+  const dynItem = rt.x.match(new RegExp(`<Item\\d+ Ref="${dynRef}" ObjectType="DevExpress.XtraReports.Parameters.DynamicListLookUpSettings, DevExpress.Printing.v24.2.Core" DataSource="#Ref-(\\d+)" DataMember="Query" ValueMember="CategoryID" DisplayMember="CategoryName" />`));
+  assert.ok(dynItem, 'DynamicListLookUpSettings');
+  assert.match(rt.x, new RegExp(`<Item\\d+ Ref="${dynItem[1]}" ObjectType="DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v24.2" Name="sqlDataSource2" Base64="`));
+  assert.match(rt.x, /Ref="0" ObjectType="DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v24.2" Name="sqlDataSource1"/);
+  // renombrar la fuente mantiene la lista; quitarla la quita
+  await page.fill('#ds_name', 'categorias'); await page.dispatchEvent('#ds_name', 'change');
+  assert.strictEqual(await page.evaluate(() => report.params[2].lookup.source), 'categorias');
+  assert.ok((await roundTrip()).same);
+  await page.click('#ds_del');
+  assert.strictEqual(await page.evaluate(() => report.params[2].lookup), null);
+  assert.strictEqual(await page.evaluate(() => report.sources.length), 0);
+  await page.selectOption('#ds_pick', '0');
+
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);
   await browser.close();

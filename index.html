@@ -108,6 +108,10 @@ const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replac
 // report.ds = { name, json, connectionName, schema, dataMember }   (datos incrustados si connectionName === '')
 //          o { kind: 'sql', name, connection, mode: 'sql'|'table', sql, table, queryName, fields: [{ name, type }], dataMember }
 //          o { raw: { objectType, name, base64 }, dataMember, fields? } (fuente que no se puede editar aquí: se conserva tal cual)
+// report.sources = más fuentes con el mismo formato, usadas por las listas de valores de los parámetros.
+const dsName = ds => ds.raw ? ds.raw.name : ds.name;
+const allSources = () => [report.ds, ...report.sources].filter(Boolean);
+function uniqueDsName(base) { let n = 1; while (allSources().some(d => dsName(d) === base + n)) n++; return base + n; }
 const T = { s: 'System.String', i: 'System.Nullable`1[System.Int64]', d: 'System.Nullable`1[System.Double]', b: 'System.Nullable`1[System.Boolean]' };
 function jsonSchema(v, name = 'root') {
   if (Array.isArray(v)) { // une las claves de todos los elementos-objeto
@@ -153,9 +157,10 @@ const canon = xml => new XMLSerializer().serializeToString(new DOMParser().parse
 // devuelve solo sus campos para conservarlo sin tocar.
 function sqlFromXml(xmlText, dataMember, params) {
   const x = new DOMParser().parseFromString(xmlText, 'application/xml').documentElement;
-  const view = [...x.getElementsByTagName('View')].find(v => v.getAttribute('Name') === dataMember) || x.getElementsByTagName('View')[0];
+  const view = [...x.getElementsByTagName('View')].find(v => v.getAttribute('Name') === (dataMember ?? x.getElementsByTagName('Query')[0]?.getAttribute('Name'))) || x.getElementsByTagName('View')[0];
   const fields = [...(view?.children || [])].map(f => ({ name: f.getAttribute('Name'), type: f.getAttribute('Type') || 'String' }));
   const q = x.getElementsByTagName('Query')[0];
+  dataMember ??= q?.getAttribute('Name') || ''; // fuentes para listas: el informe no les da DataMember
   if (!q || q.getAttribute('Name') !== dataMember) return { fields };
   const ds = {
     kind: 'sql', name: x.getAttribute('Name') || 'sqlDataSource1', connection: x.getElementsByTagName('Connection')[0]?.getAttribute('Name') || '',
@@ -197,43 +202,38 @@ function dsFields(ds) {
   return n ? walk(n, '') : [];
 }
 const b64 = { enc: s => { let bin = ''; for (const x of new TextEncoder().encode(s)) bin += String.fromCharCode(x); return btoa(bin); }, dec: s => new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))) };
-function dsXml(ds, ver, params) {
-  if (!ds) return '';
-  const short = ver.split('.').slice(0, 2).join('.');
-  const raw = ds.raw || (ds.kind === 'sql' ? {
+function dsItem(ds, short, params) {
+  return ds.raw || (ds.kind === 'sql' ? {
     objectType: `DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v${short}`, name: ds.name, base64: b64.enc(sqlXml(ds, params)),
   } : {
     objectType: `DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v${short}`, name: ds.name,
     base64: b64.enc(`<JsonDataSource Name="${esc(ds.name)}"${ds.connectionName ? ` ConnectionName="${esc(ds.connectionName)}">` : `><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="${esc(ds.json)}" />`}<Schema>${schemaXml(ds.schema)}</Schema></JsonDataSource>`),
   });
-  return `\n  <ComponentStorage>\n    <Item1 Ref="0" ObjectType="${esc(raw.objectType)}" Name="${esc(raw.name)}" Base64="${raw.base64}" />\n  </ComponentStorage>`;
 }
-function dsFromXml(root, storageItems, params) {
-  const ref = (root.getAttribute('DataSource') || '').match(/^#Ref-(\d+)$/)?.[1];
-  const item = ref != null && storageItems.find(i => i.getAttribute('Ref') === ref);
-  if (!item) return null;
-  const dataMember = root.getAttribute('DataMember') || '';
+// item = elemento de ComponentStorage/ObjectStorage con Base64; dataMember undefined = fuente para listas
+function dsFromItem(item, dataMember, params) {
   const raw = { objectType: item.getAttribute('ObjectType') || '', name: item.getAttribute('Name') || 'dataSource1', base64: item.getAttribute('Base64') || '' };
   if (raw.objectType.includes('SqlDataSource')) {
     const r = sqlFromXml(b64.dec(raw.base64), dataMember, params);
-    return r.ds || { raw, dataMember, fields: r.fields };
+    return r.ds || { raw, dataMember: dataMember ?? '', fields: r.fields };
   }
-  if (!raw.objectType.includes('JsonDataSource')) return { raw, dataMember };
+  if (!raw.objectType.includes('JsonDataSource')) return { raw, dataMember: dataMember ?? '' };
   const x = new DOMParser().parseFromString(b64.dec(raw.base64), 'application/xml').documentElement;
   const node = [...(x.getElementsByTagName('Schema')[0]?.children || [])][0];
   return {
     name: x.getAttribute('Name') || raw.name, connectionName: x.getAttribute('ConnectionName') || '',
     json: x.getElementsByTagName('Source')[0]?.getAttribute('Json') || '',
-    schema: node ? schemaFromXml(node) : { name: 'root', nodeType: 'Object', children: [] }, dataMember,
+    schema: node ? schemaFromXml(node) : { name: 'root', nodeType: 'Object', children: [] }, dataMember: dataMember ?? '',
   };
 }
 
 // ---------- Parámetros del informe ----------
-// report.params = [{ name, type, value, desc, visible, multi, allowNull, list: [{ value, desc }] }]; el usuario los rellena
-// al ver el informe. multi = varios valores (value "a|b"); list = valores entre los que elegir (desc null = sin descripción).
+// report.params = [{ name, type, value, desc, visible, multi, allowNull, list: [{ value, desc }], lookup }]; el usuario los
+// rellena al ver el informe. multi = varios valores (value "a|b"); list = valores fijos entre los que elegir (desc null = sin
+// descripción); lookup = valores leídos de una fuente de datos: { source (nombre), dataMember, valueMember, displayMember, filter }.
 // Se usan como ?nombre en expresiones, en el filtro del informe y en los parámetros de la consulta SQL.
 const PARAM_TYPES = ['String', 'Int16', 'Int32', 'Int64', 'Decimal', 'Double', 'Single', 'Boolean', 'DateTime', 'Guid'];
-const newParam = (name, desc = '') => ({ name, type: 'String', value: '', desc, visible: true, multi: false, allowNull: false, list: [] });
+const newParam = (name, desc = '') => ({ name, type: 'String', value: '', desc, visible: true, multi: false, allowNull: false, list: [], lookup: null });
 const listText = list => list.map(it => it.desc == null ? it.value : `${it.value} = ${it.desc}`).join('\n');
 const parseList = text => text.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
   const k = l.indexOf('=');
@@ -244,7 +244,7 @@ function newReport() {
   const h = { TopMargin: 100, ReportHeader: 60, PageHeader: 30, Detail: 30, PageFooter: 30, BottomMargin: 100 };
   return {
     name: 'Informe1', version: '24.2.3.0', pageWidth: 850, pageHeight: 1100, margins: [100, 100, 100, 100], // izq, der, sup, inf
-    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })), ds: null, params: [], filter: '',
+    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })), ds: null, sources: [], params: [], filter: '',
   };
 }
 
@@ -257,14 +257,18 @@ function toRepx(r) {
   // Parámetros: el tipo (salvo String) va en ObjectStorage, un elemento por tipo distinto, como hace DevExpress
   const types = [...new Set(r.params.map(p => p.type).filter(t => t !== 'String'))].map(t => ({ t, ref: ++ref }));
   // Lista de valores: StaticListLookUpSettings en ObjectStorage; cada valor es un ObjectStorageInfo aparte
-  const lists = r.params.filter(p => p.list.length).map(p => ({ p, ref: ++ref, items: p.list.map(it => ({ it, ref: ++ref, vref: ++ref })) }));
+  // Fuentes de datos: la principal es #Ref-0; las de las listas van detrás, con su propio Ref
+  const srcRef = new Map([...(r.ds ? [[dsName(r.ds), 0]] : []), ...r.sources.map(d => [dsName(d), ++ref])]);
+  const dyn = r.params.filter(p => p.lookup && srcRef.has(p.lookup.source)).map(p => ({ p, ref: ++ref }));
+  const lists = r.params.filter(p => p.list.length && !p.lookup).map(p => ({ p, ref: ++ref, items: p.list.map(it => ({ it, ref: ++ref, vref: ++ref })) }));
   const info = (ref, content, type) => `ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v${short}" Ref="${ref}" Content="${esc(content)}" Type="${type}" />`;
   const paramsXml = r.params.length ? '\n  <Parameters>\n' + r.params.map((p, i) => {
-    const tr = types.find(x => x.t === p.type), l = lists.find(x => x.p === p);
+    const tr = types.find(x => x.t === p.type), l = lists.find(x => x.p === p) || dyn.find(x => x.p === p);
     return `    <Item${i + 1} Ref="${++ref}"${p.visible ? '' : ' Visible="false"'}${p.desc ? ` Description="${esc(p.desc)}"` : ''}${l ? ` ValueSourceSettings="#Ref-${l.ref}"` : ''}${p.multi ? ' MultiValue="true"' : ''}${p.value !== '' ? ` ValueInfo="${esc(p.value)}"` : ''}${p.allowNull ? ' AllowNull="true"' : ''} Name="${esc(p.name)}"${tr ? ` Type="#Ref-${tr.ref}"` : ''} />`;
   }).join('\n') + '\n  </Parameters>' : '';
   const objItems = [
     ...types.map(x => info(x.ref, 'System.' + x.t, 'System.Type')),
+    ...dyn.map(({ p: { lookup: k }, ref }) => `Ref="${ref}" ObjectType="DevExpress.XtraReports.Parameters.DynamicListLookUpSettings, DevExpress.Printing.v${short}.Core" DataSource="#Ref-${srcRef.get(k.source)}" DataMember="${esc(k.dataMember)}" ValueMember="${esc(k.valueMember)}" DisplayMember="${esc(k.displayMember)}"${k.filter ? ` FilterString="${esc(k.filter)}"` : ''} />`),
     ...lists.flatMap(l => [
       `Ref="${l.ref}" ObjectType="DevExpress.XtraReports.Parameters.StaticListLookUpSettings, DevExpress.Printing.v${short}.Core">\n      <LookUpValues>\n`
         + l.items.map((x, j) => `        <Item${j + 1} Ref="${x.ref}" Value="#Ref-${x.vref}"${x.it.desc != null ? ` Description="${esc(x.it.desc)}"` : ''} />`).join('\n') + '\n      </LookUpValues>',
@@ -318,7 +322,10 @@ function toRepx(r) {
 <XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}"${r.ds ? `${r.ds.dataMember ? ` DataMember="${esc(r.ds.dataMember)}"` : ''} DataSource="#Ref-0"` : ''}${r.filter ? ` FilterString="${esc(r.filter)}"` : ''} Font="Arial, 9.75pt">${paramsXml}
   <Bands>
 ${r.bands.map(bandXml).join('\n')}
-  </Bands>${dsXml(r.ds, v, r.params)}${objXml}
+  </Bands>${srcRef.size ? '\n  <ComponentStorage>\n' + [...(r.ds ? [r.ds] : []), ...r.sources].map((d, i) => {
+    const it = dsItem(d, short, r.params);
+    return `    <Item${i + 1} Ref="${srcRef.get(dsName(d))}" ObjectType="${esc(it.objectType)}" Name="${esc(it.name)}" Base64="${it.base64}" />`;
+  }).join('\n') + '\n  </ComponentStorage>' : ''}${objXml}
 </XtraReportsLayoutSerializer>
 `;
 }
@@ -339,17 +346,21 @@ function fromRepx(xml) {
   r.name = root.getAttribute('Name') || 'Informe1';
   r.filter = root.getAttribute('FilterString') || '';
   const storage = [...kids(root, 'ComponentStorage'), ...kids(root, 'ObjectStorage')];
-  const byRef = attr => { const n = (attr || '').match(/^#Ref-(\d+)$/)?.[1]; return n && storage.find(i => i.getAttribute('Ref') === n); };
-  for (const e of kids(root, 'Parameters')) { // ponytail: listas de valores desde una fuente de datos y valores por expresión se omiten (avisando)
+  const byRef = attr => { const n = (attr || '').match(/^#Ref-(\d+)$/)?.[1]; return n != null && storage.find(i => i.getAttribute('Ref') === n) || null; };
+  for (const e of kids(root, 'Parameters')) { // ponytail: parámetros con valor por expresión se omiten (avisando)
     const extra = [...e.attributes].some(a => !['Ref', 'Visible', 'Description', 'ValueSourceSettings', 'MultiValue', 'ValueInfo', 'AllowNull', 'Name', 'Type'].includes(a.name));
     const type = e.getAttribute('Type') ? (byRef(e.getAttribute('Type'))?.getAttribute('Content') || '').replace(/^System\./, '') : 'String';
     const vs = e.getAttribute('ValueSourceSettings') && byRef(e.getAttribute('ValueSourceSettings'));
     const isStatic = vs && (vs.getAttribute('ObjectType') || '').includes('StaticListLookUpSettings');
-    if (extra || e.children.length || !PARAM_TYPES.includes(type) || (e.getAttribute('ValueSourceSettings') && !isStatic)) { skipped++; continue; }
+    const isDyn = vs && (vs.getAttribute('ObjectType') || '').includes('DynamicListLookUpSettings') && byRef(vs.getAttribute('DataSource'))?.getAttribute('Base64') != null
+      && [...vs.attributes].every(a => ['Ref', 'ObjectType', 'DataSource', 'DataMember', 'ValueMember', 'DisplayMember', 'FilterString'].includes(a.name));
+    if (extra || e.children.length || !PARAM_TYPES.includes(type) || (e.getAttribute('ValueSourceSettings') && !isStatic && !isDyn)) { skipped++; continue; }
     r.params.push({
       name: e.getAttribute('Name') || '', type, value: e.getAttribute('ValueInfo') || '', desc: e.getAttribute('Description') || '',
       visible: e.getAttribute('Visible') !== 'false', multi: e.getAttribute('MultiValue') === 'true', allowNull: e.getAttribute('AllowNull') === 'true',
       list: isStatic ? [...kids(vs, 'LookUpValues')].map(it => ({ value: byRef(it.getAttribute('Value'))?.getAttribute('Content') ?? '', desc: it.getAttribute('Description') })) : [],
+      lookup: isDyn ? { source: byRef(vs.getAttribute('DataSource')), dataMember: vs.getAttribute('DataMember') || '', valueMember: vs.getAttribute('ValueMember') || '',
+        displayMember: vs.getAttribute('DisplayMember') || '', filter: vs.getAttribute('FilterString') || '' } : null, // source: elemento; se cambia por su nombre abajo
     });
   }
   r.version = root.getAttribute('SerializerVersion') || r.version;
@@ -395,7 +406,13 @@ function fromRepx(xml) {
     r.bands.push(band);
   }
   r.bands.sort((a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type));
-  r.ds = dsFromXml(root, storage, r.params);
+  // Todas las fuentes de datos (elementos con Base64): la del informe es la principal, el resto son para las listas
+  const mainItem = byRef(root.getAttribute('DataSource'));
+  const parsed = new Map(storage.filter(i => i.getAttribute('Base64') != null).map(i =>
+    [i, dsFromItem(i, i === mainItem ? root.getAttribute('DataMember') || '' : undefined, r.params)]));
+  r.ds = mainItem && parsed.get(mainItem) || null;
+  r.sources = [...parsed].filter(([i]) => i !== mainItem).map(([, d]) => d);
+  for (const p of r.params) if (p.lookup) p.lookup.source = dsName(parsed.get(p.lookup.source));
   return { report: r, skipped };
 }
 
@@ -587,6 +604,23 @@ function showProps() {
   fs.forEach(f => f.bind());
 }
 
+// Lista de valores desde una fuente de datos: qué listas (DataMember) y qué campos ofrece cada fuente; null = se escribe a mano
+const staticOpen = new WeakSet(); // parámetros con "Lista fija" elegida pero todavía vacía
+const lookupKind = p => p.lookup ? 'dyn' : p.list.length || staticOpen.has(p) ? 'static' : 'none';
+const memberChoices = src => !src || src.raw ? null : src.kind === 'sql' ? [src.queryName] : ['', ...listPaths(src.schema)];
+const fieldChoices = (src, dm) => !src ? null : src.kind === 'sql' ? src.fields.map(f => f.name)
+  : src.raw ? (src.fields && dm === src.dataMember ? src.fields.map(f => f.name) : null) : dsFields({ ...src, dataMember: dm });
+function lookupHtml(p, i) {
+  const k = p.lookup, src = allSources().find(d => dsName(d) === k.source);
+  const pick = (key, label, choices, hint = '') => `<label>${label}</label>` + (choices
+    ? `<select id="pk${key}_${i}">${[...new Set([...choices, k[key]])].map(c => `<option value="${esc(c)}" ${c === k[key] ? 'selected' : ''}>${esc(c) || (key === 'dataMember' ? '(raíz)' : '(elige)')}</option>`).join('')}</select>`
+    : `<input id="pk${key}_${i}" value="${esc(k[key])}" placeholder="${hint}">`);
+  return pick('source', 'Fuente', allSources().map(dsName))
+    + pick('dataMember', 'Lista (DataMember)', memberChoices(src))
+    + pick('valueMember', 'Campo con el valor', fieldChoices(src, k.dataMember))
+    + pick('displayMember', 'Campo que ve el usuario', fieldChoices(src, k.dataMember))
+    + pick('filter', 'Filtro (opcional, p. ej. [Pais] = ?pais)', null);
+}
 function paramsPanel() {
   const ps = report.params;
   const html = '<h3>Parámetros</h3>' + ps.map((p, i) => `<div style="border:1px solid #ddd;border-radius:4px;padding:4px 6px;margin:4px 0;background:#fff">
@@ -598,7 +632,10 @@ function paramsPanel() {
       <label><input id="pvis_${i}" type="checkbox" style="width:auto" ${p.visible ? 'checked' : ''}> Se pide al usuario</label>
       <label><input id="pm_${i}" type="checkbox" style="width:auto" ${p.multi ? 'checked' : ''}> Varios valores</label>
       <label><input id="pan_${i}" type="checkbox" style="width:auto" ${p.allowNull ? 'checked' : ''}> Puede quedar vacío</label>
-      <label>Lista de valores para elegir (opcional): uno por línea, "valor = descripción"</label><textarea id="pl_${i}" rows="3" style="font:12px monospace">${esc(listText(p.list))}</textarea>
+      <label>Valores para elegir</label><select id="pk_${i}">${[['none', 'Cualquiera (se escribe)'], ['static', 'Lista fija'], ['dyn', 'Desde una fuente de datos']]
+        .map(([k, t]) => `<option value="${k}" ${k === lookupKind(p) ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${lookupKind(p) === 'static' ? `<label>Uno por línea, "valor = descripción"</label><textarea id="pl_${i}" rows="3" style="font:12px monospace">${esc(listText(p.list))}</textarea>` : ''}
+      ${p.lookup ? lookupHtml(p, i) : ''}
       ${p.multi ? `<p style="color:#666;font-size:11px">Úsalo en el filtro como <code>[Campo] In (?${esc(p.name)})</code>.</p>` : ''}</div>`).join('')
     + '<p><button id="p_add">Añadir parámetro</button></p>';
   return { html, bind: () => {
@@ -607,7 +644,7 @@ function paramsPanel() {
     ps.forEach((p, i) => {
       $('pn_' + i).onchange = ev => {
         const old = p.name; p.name = ev.target.value.replace(/\W/g, '') || old;
-        for (const qp of report.ds?.qparams || []) if (qp.param === old) qp.param = p.name; // mantiene los enlaces de la consulta
+        for (const d of allSources()) for (const qp of d.qparams || []) if (qp.param === old) qp.param = p.name; // mantiene los enlaces de las consultas
         select(null);
       };
       $('pt_' + i).onchange = ev => { p.type = ev.target.value; select(null); };
@@ -616,17 +653,49 @@ function paramsPanel() {
       $('pvis_' + i).onchange = ev => { p.visible = ev.target.checked; };
       $('pm_' + i).onchange = ev => { p.multi = ev.target.checked; select(null); };
       $('pan_' + i).onchange = ev => { p.allowNull = ev.target.checked; };
-      $('pl_' + i).onchange = ev => { p.list = parseList(ev.target.value); select(null); };
+      if ($('pl_' + i)) $('pl_' + i).onchange = ev => { p.list = parseList(ev.target.value); select(null); };
+      $('pk_' + i).onchange = ev => {
+        const k = ev.target.value;
+        if (k !== 'static') { p.list = []; staticOpen.delete(p); } else staticOpen.add(p);
+        if (k === 'dyn' && !p.lookup) {
+          const src = allSources()[0];
+          if (!src) { alert('Añade antes una fuente de datos (sección Fuentes de datos).'); return select(null); }
+          p.lookup = { source: dsName(src), dataMember: memberChoices(src)?.[0] ?? src.dataMember ?? '', valueMember: '', displayMember: '', filter: '' };
+        }
+        if (k !== 'dyn') p.lookup = null;
+        select(null);
+      };
+      if (p.lookup) for (const key of ['source', 'dataMember', 'valueMember', 'displayMember', 'filter']) $(`pk${key}_${i}`).onchange = ev => {
+        p.lookup[key] = ev.target.value;
+        if (key === 'source') { const src = allSources().find(d => dsName(d) === p.lookup.source); p.lookup.dataMember = memberChoices(src)?.[0] ?? src?.dataMember ?? ''; }
+        select(null);
+      };
       $('pd_' + i).onclick = () => { ps.splice(i, 1); select(null); };
     });
   } };
 }
 
+let dsEdit = 0; // fuente que se edita en el panel: 0 = la del informe, n = report.sources[n - 1]
+// Cambia el nombre de una fuente en las listas de valores que la usan (to = null: la fuente se quita)
+function renameSource(from, to) {
+  for (const p of report.params) if (p.lookup?.source === from) { if (to) p.lookup.source = to; else p.lookup = null; }
+}
 function dsPanel() {
-  const ds = report.ds, redo = () => { select(null); };
+  if (dsEdit > report.sources.length) dsEdit = 0;
+  const ds = dsEdit ? report.sources[dsEdit - 1] : report.ds, redo = () => { select(null); };
+  const set = v => { // sustituye la fuente editada y mantiene las listas de valores que apuntaban a ella
+    if (ds) renameSource(dsName(ds), v && dsName(v));
+    if (!dsEdit) report.ds = v;
+    else if (v) report.sources[dsEdit - 1] = v;
+    else { report.sources.splice(dsEdit - 1, 1); dsEdit = 0; }
+  };
   const load = `<label>${ds ? 'Reemplazar por' : 'Cargar'} datos JSON (archivo de ejemplo o datos reales)</label><input id="ds_file" type="file" accept=".json,application/json">
     <p><button id="ds_sql">${ds ? 'Reemplazar por' : 'Nueva'} fuente SQL Server</button></p>`;
-  let html = '<h3>Fuente de datos</h3>';
+  let html = `<h3>Fuentes de datos</h3>
+    <label>Fuente que estás editando</label><select id="ds_pick"><option value="0">Del informe: ${report.ds ? esc(dsName(report.ds)) : '(ninguna)'}</option>
+      ${report.sources.map((d, i) => `<option value="${i + 1}" ${dsEdit === i + 1 ? 'selected' : ''}>Para listas: ${esc(dsName(d))}</option>`).join('')}</select>
+    <p><button id="ds_add">Añadir fuente para listas de valores</button></p>
+    ${dsEdit ? '<p style="color:#666;font-size:11px">Esta fuente solo da valores a los parámetros (Valores para elegir → Desde una fuente de datos).</p>' : ''}`;
   if (!ds) html += '<p style="color:#666">Sin fuente de datos.</p>' + load;
   else if (ds.raw) html += `<p>Fuente no editable aquí: <code>${esc(ds.raw.objectType.split(',')[0].split('.').pop())}</code> "${esc(ds.raw.name)}". Se conserva tal cual al guardar.</p>
     <label>DataMember</label><input id="ds_member" value="${esc(ds.dataMember)}">${load}`;
@@ -652,29 +721,39 @@ function dsPanel() {
       <label>Lista que recorre el detalle (DataMember)</label><select id="ds_member"><option value="">(raíz)</option>${lists.map(l => `<option ${l === ds.dataMember ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       ${load}`;
   }
-  if (ds) html += '<p><button id="ds_del">Quitar fuente de datos</button></p>';
+  if (ds) html += `<p><button id="ds_del">Quitar ${dsEdit ? 'esta fuente' : 'fuente de datos'}</button></p>`;
   return { html, bind: () => {
     const $ = id => document.getElementById(id);
-    const replacing = () => !report.ds || confirm('¿Reemplazar la fuente de datos actual?');
+    const replacing = () => !ds || confirm('¿Reemplazar la fuente de datos actual?');
+    $('ds_pick').onchange = ev => { dsEdit = +ev.target.value; redo(); };
+    $('ds_add').onclick = () => {
+      const n = uniqueDsName('sqlDataSource');
+      report.sources.push({ kind: 'sql', name: n, connection: report.ds?.connection || 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query', qparams: [] });
+      dsEdit = report.sources.length; redo();
+    };
     $('ds_file').onchange = async ev => {
       const f = ev.target.files[0]; if (!f || !replacing()) return;
       let data; const text = await f.text();
       try { data = JSON.parse(text); } catch { return alert('El archivo no es un JSON válido.'); }
-      const old = report.ds && !report.ds.raw && report.ds.kind !== 'sql' ? report.ds : null, schema = jsonSchema(data);
+      const old = ds && !ds.raw && ds.kind !== 'sql' ? ds : null, schema = jsonSchema(data);
       const lists = listPaths(schema);
-      report.ds = { name: old?.name || 'jsonDataSource1', json: JSON.stringify(data), connectionName: old?.connectionName || '', schema,
-        dataMember: lists.includes(old?.dataMember) ? old.dataMember : (Array.isArray(data) ? '' : lists[0] || '') };
+      set({ name: old?.name || uniqueDsName('jsonDataSource'), json: JSON.stringify(data), connectionName: old?.connectionName || '', schema,
+        dataMember: lists.includes(old?.dataMember) ? old.dataMember : (Array.isArray(data) ? '' : lists[0] || '') });
       redo();
     };
     $('ds_sql').onclick = () => {
       if (!replacing()) return;
-      report.ds = { kind: 'sql', name: 'sqlDataSource1', connection: 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query', qparams: [] };
+      set({ kind: 'sql', name: ds?.kind === 'sql' ? ds.name : uniqueDsName('sqlDataSource'), connection: 'DefaultConnection', mode: 'sql', sql: 'SELECT * FROM ', table: '', queryName: 'Query', fields: [], dataMember: 'Query', qparams: [] });
       redo();
     };
     if (!ds) return;
-    $('ds_del').onclick = () => { if (confirm('¿Quitar la fuente de datos? Los campos [..] ya puestos se mantienen.')) { report.ds = null; redo(); } };
+    $('ds_del').onclick = () => { if (confirm('¿Quitar la fuente de datos? Los campos [..] ya puestos se mantienen; las listas de valores que la usen se quitan.')) { set(null); redo(); } };
     if (ds.raw) { $('ds_member').onchange = ev => { ds.dataMember = ev.target.value; redo(); }; return; }
-    $('ds_name').oninput = ev => { ds.name = ev.target.value; };
+    $('ds_name').onchange = ev => {
+      const to = ev.target.value.trim();
+      if (!to || allSources().some(d => d !== ds && dsName(d) === to)) { alert('Ese nombre está vacío o ya lo usa otra fuente.'); return redo(); }
+      renameSource(ds.name, to); ds.name = to; redo();
+    };
     if (ds.kind === 'sql') {
       $('ds_conn').oninput = ev => { ds.connection = ev.target.value; };
       $('ds_qmode').onchange = ev => { ds.mode = ev.target.value; redo(); };
@@ -754,7 +833,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; select(null);
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros con valores de otra fuente de datos...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros con valor calculado...). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };
