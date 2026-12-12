@@ -28,6 +28,12 @@ const assert = require('assert');
   await page.click('#cell_0_0'); await page.click('#t_merge');                  // fila 1: una celda de 350
   await page.click('[data-add="XRTable"]');
   await page.click('#cell_0_1'); await page.click('#t_merge'); await page.click('#t_split'); // combinar y separar deja la tabla igual
+  // arrastrar el borde entre las columnas 1 y 2 de table4 (100|100|100) 22px a la derecha -> se ajusta a 120|80
+  const g = await page.locator('.ctl.sel .cg[data-k="0"]').boundingBox();
+  await page.mouse.move(g.x + 3, g.y + 5); await page.mouse.down();
+  await page.mouse.move(g.x + 25, g.y + 5); await page.mouse.up();
+  assert.strictEqual(await page.inputValue('#col_0'), '120');
+  assert.strictEqual(await page.inputValue('#col_1'), '80');
   await page.click('[data-add="XRPictureBox"]');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await page.setInputFiles('#p_file', { name: 'logo.png', mimeType: 'image/png', buffer: png });
