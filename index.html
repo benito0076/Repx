@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Diseñador REPX</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px system-ui, sans-serif; display: grid; grid-template-columns: 170px 1fr 250px; height: 100vh; }
+  aside, #props { padding: 10px; background: #f4f4f6; overflow: auto; }
+  #props { border-left: 1px solid #ddd; }
+  aside { border-right: 1px solid #ddd; }
+  aside button, aside label.btn { display: block; width: 100%; margin: 4px 0; padding: 6px; text-align: left; cursor: pointer; background: #fff; border: 1px solid #ccc; border-radius: 4px; font: inherit; }
+  h3 { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; color: #666; }
+  main { overflow: auto; background: #d9dbe0; padding: 30px; }
+  #page { background: #fff; margin: 0 auto; box-shadow: 0 2px 8px #0003; }
+  .band { position: relative; border-bottom: 1px dashed #aab; }
+  .band-label { position: absolute; left: -110px; width: 100px; top: 0; font-size: 11px; color: #445; text-align: right; cursor: pointer; }
+  .band.sel { background: #eef4ff; }
+  .band.margin { background: repeating-linear-gradient(45deg, #fafafa, #fafafa 6px, #f0f0f0 6px, #f0f0f0 12px); }
+  .ctl { position: absolute; border: 1px dotted #99a; overflow: hidden; cursor: move; padding: 0 2px; white-space: nowrap; display: flex; align-items: center; user-select: none; }
+  .ctl.XRLine { border: none; } .ctl.XRLine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #000; }
+  .ctl.XRPanel { border: 1px solid #000; }
+  .ctl.sel { outline: 2px solid #2b6cff; z-index: 2; }
+  .ctl .rz { position: absolute; right: 0; bottom: 0; width: 8px; height: 8px; background: #2b6cff; cursor: nwse-resize; }
+  .ctl.expr { color: #0a6; }
+  #props label { display: block; margin: 6px 0 2px; color: #555; }
+  #props input, #props select { width: 100%; padding: 4px; font: inherit; }
+</style>
+</head>
+<body>
+<aside>
+  <h3>Archivo</h3>
+  <button id="new">Nuevo</button>
+  <label class="btn">Abrir .repx<input id="open" type="file" accept=".repx,.xml" hidden></label>
+  <button id="save">Guardar .repx</button>
+  <h3>Controles</h3>
+  <button data-add="XRLabel">Etiqueta</button>
+  <button data-add="XRLine">Línea</button>
+  <button data-add="XRPanel">Panel / recuadro</button>
+  <h3>Informe</h3>
+  <button id="reportProps">Propiedades del informe</button>
+  <p style="color:#666;font-size:11px">Texto que empieza por <b>=</b> se guarda como expresión, p. ej. <code>=[Cliente]</code>. Supr borra el control.</p>
+</aside>
+<main><div id="page"></div></main>
+<div id="props"></div>
+
+<script>
+const BANDS = ['TopMargin', 'ReportHeader', 'PageHeader', 'Detail', 'PageFooter', 'ReportFooter', 'BottomMargin'];
+const GRID = 5;
+const snap = v => Math.round(v / GRID) * GRID;
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function newReport() {
+  const h = { TopMargin: 100, ReportHeader: 60, PageHeader: 30, Detail: 30, PageFooter: 30, BottomMargin: 100 };
+  return {
+    name: 'Informe1', version: '24.2.3.0', pageWidth: 850, pageHeight: 1100, margins: [100, 100, 100, 100], // izq, der, sup, inf
+    bands: Object.keys(h).map(type => ({ type, height: h[type], controls: [] })),
+  };
+}
+
+let report = newReport(), sel = null; // sel = {band} o {band, ctl}
+
+// ---------- Exportar a .repx (serialización XML de XtraReports) ----------
+function toRepx(r) {
+  let ref = 1;
+  const v = r.version, short = v.split('.').slice(0, 2).join('.');
+  const ctlXml = (c, i) => {
+    let a = `Ref="${++ref}" ControlType="${c.type}" Name="${esc(c.name)}" SizeF="${c.w},${c.h}" LocationFloat="${c.x}, ${c.y}"`;
+    let inner = '';
+    if (c.type === 'XRLabel') {
+      const isExpr = c.text.startsWith('=');
+      a += ` Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}" TextAlignment="${c.align}" Padding="2,2,0,0,100"`;
+      if (isExpr) inner = `<ExpressionBindings><Item1 Ref="${++ref}" EventName="BeforePrint" PropertyName="Text" Expression="${esc(c.text.slice(1))}" /></ExpressionBindings>`;
+      else a += ` Text="${esc(c.text)}"`;
+    }
+    if (c.type === 'XRPanel') a += ' Borders="All"';
+    return inner ? `<Item${i + 1} ${a}>${inner}</Item${i + 1}>` : `<Item${i + 1} ${a} />`;
+  };
+  const bandXml = (b, i) => {
+    const a = `Ref="${++ref}" ControlType="${b.type}Band" Name="${b.type}" HeightF="${b.height}"`;
+    return b.controls.length
+      ? `    <Item${i + 1} ${a}>\n      <Controls>\n${b.controls.map((c, j) => '        ' + ctlXml(c, j)).join('\n')}\n      </Controls>\n    </Item${i + 1}>`
+      : `    <Item${i + 1} ${a} />`;
+  };
+  return `<?xml version="1.0" encoding="utf-8"?>
+<XtraReportsLayoutSerializer SerializerVersion="${v}" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v${short}, Version=${v}, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="${esc(r.name)}" Margins="${r.margins.join(', ')}" PageWidth="${r.pageWidth}" PageHeight="${r.pageHeight}" Version="${short}" Font="Arial, 9.75pt">
+  <Bands>
+${r.bands.map(bandXml).join('\n')}
+  </Bands>
+</XtraReportsLayoutSerializer>
+`;
+}
+
+// ---------- Importar .repx ----------
+function fromRepx(xml) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const root = doc.documentElement;
+  if (root.nodeName !== 'XtraReportsLayoutSerializer') throw new Error('No es un .repx en formato XML (los .repx antiguos en código C# no se pueden abrir).');
+  const pair = s => (s || '0,0').split(',').map(Number);
+  const kids = (el, name) => [...(el.children)].find(e => e.nodeName === name)?.children || [];
+  let skipped = 0;
+  const r = newReport();
+  r.name = root.getAttribute('Name') || 'Informe1';
+  r.version = root.getAttribute('SerializerVersion') || r.version;
+  r.pageWidth = +root.getAttribute('PageWidth') || 850;
+  r.pageHeight = +root.getAttribute('PageHeight') || 1100;
+  if (root.getAttribute('Margins')) r.margins = pair(root.getAttribute('Margins')).slice(0, 4);
+  r.bands = [];
+  for (const b of kids(root, 'Bands')) {
+    const type = (b.getAttribute('ControlType') || '').replace(/Band$/, '');
+    if (!BANDS.includes(type)) { skipped++; continue; } // ponytail: bandas de grupo/sub-informes no soportadas
+    const band = { type, height: +b.getAttribute('HeightF') || 30, controls: [] };
+    for (const c of kids(b, 'Controls')) {
+      const t = c.getAttribute('ControlType');
+      if (!['XRLabel', 'XRLine', 'XRPanel'].includes(t)) { skipped++; continue; } // ponytail: tablas, imágenes, etc. se omiten
+      const [w, h] = pair(c.getAttribute('SizeF')), [x, y] = pair(c.getAttribute('LocationFloat'));
+      const font = c.getAttribute('Font') || '';
+      const expr = [...kids(c, 'ExpressionBindings')].find(e => e.getAttribute('PropertyName') === 'Text');
+      band.controls.push({
+        type: t, name: c.getAttribute('Name') || t, x, y, w, h,
+        text: expr ? '=' + expr.getAttribute('Expression') : (c.getAttribute('Text') || ''),
+        fontSize: +(font.match(/([\d.]+)pt/) || [, 9.75])[1], bold: /Bold/.test(font),
+        align: c.getAttribute('TextAlignment') || 'TopLeft',
+      });
+    }
+    r.bands.push(band);
+  }
+  r.bands.sort((a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type));
+  return { report: r, skipped };
+}
+
+// ---------- Lienzo ----------
+const page = document.getElementById('page'), props = document.getElementById('props');
+const contentWidth = () => report.pageWidth - report.margins[0] - report.margins[1];
+const flex = { Top: 'flex-start', Middle: 'center', Bottom: 'flex-end', Left: 'flex-start', Center: 'center', Right: 'flex-end', Justify: 'flex-start' };
+
+function styleCtl(el, c) {
+  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+  if (c.type !== 'XRLabel') return;
+  const [, v, h] = c.align.match(/^(Top|Middle|Bottom)(\w+)$/) || [, 'Top', 'Left'];
+  Object.assign(el.style, { fontSize: c.fontSize + 'pt', fontWeight: c.bold ? 'bold' : '', alignItems: flex[v], justifyContent: flex[h] });
+  el.classList.toggle('expr', c.text.startsWith('='));
+  el.firstChild.textContent = c.text.startsWith('=') ? '[' + c.text.slice(1).replace(/^\[|\]$/g, '') + ']' : c.text;
+}
+
+function render() {
+  page.style.width = contentWidth() + 'px';
+  page.style.marginLeft = 'max(120px, calc(50% - ' + contentWidth() / 2 + 'px))';
+  page.innerHTML = '';
+  for (const band of report.bands) {
+    const bEl = document.createElement('div');
+    bEl.className = 'band' + (band.type.endsWith('Margin') ? ' margin' : '') + (sel?.band === band && !sel.ctl ? ' sel' : '');
+    bEl.style.height = band.height + 'px';
+    bEl.innerHTML = `<div class="band-label">${band.type}</div>`;
+    bEl.onpointerdown = e => { if (e.target === bEl || e.target.className === 'band-label') select({ band }); };
+    for (const c of band.controls) {
+      const el = document.createElement('div');
+      el.className = `ctl ${c.type}` + (sel?.ctl === c ? ' sel' : '');
+      el.innerHTML = '<span></span><div class="rz"></div>';
+      styleCtl(el, c);
+      el.onpointerdown = e => drag(e, band, c, el, e.target.className === 'rz');
+      bEl.appendChild(el);
+    }
+    page.appendChild(bEl);
+  }
+}
+
+function drag(e, band, c, el, resize) {
+  e.stopPropagation();
+  if (sel?.ctl !== c) select({ band, ctl: c });
+  el = [...page.querySelectorAll('.ctl.sel')][0];
+  const sx = e.clientX, sy = e.clientY, o = { ...c };
+  const move = ev => {
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (resize) { c.w = Math.max(GRID, snap(o.w + dx)); c.h = Math.max(1, snap(o.h + dy)); }
+    else {
+      c.x = Math.min(Math.max(0, snap(o.x + dx)), contentWidth() - c.w);
+      c.y = Math.min(Math.max(0, snap(o.y + dy)), Math.max(0, band.height - c.h)); // ponytail: no se mueve entre bandas; cambia "Banda" en propiedades
+    }
+    styleCtl(el, c);
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); showProps(); };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+}
+
+// ---------- Panel de propiedades ----------
+function field(label, obj, key, type = 'text', opts) {
+  const id = 'f_' + key;
+  const input = opts
+    ? `<select id="${id}">${opts.map(o => `<option ${o == obj[key] ? 'selected' : ''}>${o}</option>`).join('')}</select>`
+    : type === 'checkbox' ? `<input id="${id}" type="checkbox" style="width:auto" ${obj[key] ? 'checked' : ''}>`
+    : `<input id="${id}" type="${type}" value="${esc(obj[key])}">`;
+  return { html: `<label>${label}</label>${input}`, bind: () => {
+    document.getElementById(id).oninput = ev => {
+      const t = ev.target;
+      obj[key] = type === 'checkbox' ? t.checked : type === 'number' ? +t.value : t.value;
+      render();
+    };
+  } };
+}
+
+function showProps() {
+  let fs = [];
+  if (sel?.ctl) {
+    const c = sel.ctl;
+    fs = [field('Nombre', c, 'name'), field('X', c, 'x', 'number'), field('Y', c, 'y', 'number'), field('Ancho', c, 'w', 'number'), field('Alto', c, 'h', 'number')];
+    if (c.type === 'XRLabel') fs.push(field('Texto (=[Campo] para expresión)', c, 'text'), field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'),
+      field('Alineación', c, 'align', 'text', ['Top', 'Middle', 'Bottom'].flatMap(v => ['Left', 'Center', 'Right'].map(h => v + h))));
+    const moveTo = { band: sel.band.type };
+    const bf = field('Banda', moveTo, 'band', 'text', report.bands.map(b => b.type));
+    fs.push({ html: bf.html, bind: () => document.getElementById('f_band').onchange = ev => {
+      const to = report.bands.find(b => b.type === ev.target.value);
+      sel.band.controls.splice(sel.band.controls.indexOf(c), 1); to.controls.push(c);
+      c.y = Math.max(0, Math.min(c.y, to.height - c.h)); select({ band: to, ctl: c });
+    } });
+  } else if (sel?.band) {
+    fs = [field(`Alto de ${sel.band.type}`, sel.band, 'height', 'number')];
+    const missing = BANDS.filter(t => !report.bands.some(b => b.type === t));
+    if (missing.length) fs.push({ html: `<label>Añadir banda</label><select id="addBand"><option></option>${missing.map(t => `<option>${t}</option>`).join('')}</select>`,
+      bind: () => document.getElementById('addBand').onchange = ev => {
+        report.bands.push({ type: ev.target.value, height: 30, controls: [] });
+        report.bands.sort((a, b) => BANDS.indexOf(a.type) - BANDS.indexOf(b.type)); render(); showProps();
+      } });
+    if (!['Detail', 'TopMargin', 'BottomMargin'].includes(sel.band.type))
+      fs.push({ html: '<p><button id="delBand">Quitar banda</button></p>', bind: () => document.getElementById('delBand').onclick = () => {
+        report.bands.splice(report.bands.indexOf(sel.band), 1); select(null);
+      } });
+  } else {
+    fs = [field('Nombre', report, 'name'), field('Ancho página', report, 'pageWidth', 'number'), field('Alto página', report, 'pageHeight', 'number'),
+      field('Versión DevExpress', report, 'version')];
+    ['izquierdo', 'derecho', 'superior', 'inferior'].forEach((n, i) => fs.push(field('Margen ' + n, report.margins, i, 'number')));
+  }
+  const title = sel?.ctl ? sel.ctl.type : sel?.band ? 'Banda' : 'Informe';
+  props.innerHTML = `<h3>${title}</h3>` + fs.map(f => f.html).join('');
+  fs.forEach(f => f.bind());
+}
+
+function select(s) { sel = s; render(); showProps(); }
+
+// ---------- Acciones ----------
+let counter = 0;
+document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
+  const band = sel?.band || report.bands.find(b => b.type === 'Detail') || report.bands[0];
+  const type = b.dataset.add;
+  const c = { type, name: type.slice(2).toLowerCase() + ++counter, x: 0, y: 0, w: type === 'XRLine' ? 200 : 100, h: type === 'XRLine' ? 5 : 23, text: type === 'XRLabel' ? 'Etiqueta' : '', fontSize: 9.75, bold: false, align: 'TopLeft' };
+  if (type === 'XRPanel') { c.w = 200; c.h = Math.min(50, band.height); }
+  band.controls.push(c); select({ band, ctl: c });
+});
+document.getElementById('new').onclick = () => { if (confirm('¿Descartar el informe actual?')) { report = newReport(); select(null); } };
+document.getElementById('reportProps').onclick = () => select(null);
+document.getElementById('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([toRepx(report)], { type: 'application/xml' }));
+  a.download = (report.name || 'informe') + '.repx'; a.click(); URL.revokeObjectURL(a.href);
+};
+document.getElementById('open').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const res = fromRepx(await f.text());
+    report = res.report; select(null);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (tablas, imágenes, bandas de grupo...). Si guardas, se perderán.`);
+  } catch (err) { alert(err.message); }
+  e.target.value = '';
+};
+addEventListener('keydown', e => {
+  if (e.key === 'Delete' && sel?.ctl && !/INPUT|SELECT/.test(document.activeElement.tagName)) {
+    sel.band.controls.splice(sel.band.controls.indexOf(sel.ctl), 1); select({ band: sel.band });
+  }
+});
+
+select(null);
+</script>
+</body>
+</html>
