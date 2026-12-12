@@ -120,6 +120,24 @@ const assert = require('assert');
   const allRefs = [...rt.x.matchAll(/ Ref="(\d+)"/g)].map(m => m[1]);
   assert.strictEqual(new Set(allRefs).size, allRefs.length); // Refs únicos
 
+  // parámetro de varios valores con lista de valores, enlazado al SQL con JOIN / STRING_SPLIT
+  await page.fill('#ds_text', (await page.inputValue('#ds_text')) + " AND CategoryID IN (SELECT value FROM STRING_SPLIT(@cats, ','))");
+  await page.click('#ds_qdetect'); // @minPrice ya está enlazado a precioMin: no debe crear otro parámetro
+  assert.deepStrictEqual(await page.locator('[id^=pn_]').evaluateAll(es => es.map(e => e.value)), ['precioMin', 'desde', 'cats']);
+  await page.selectOption('#pt_2', 'Int32'); await page.check('#pm_2');
+  await page.fill('#pl_2', '1 = Bebidas\n2 = Lácteos\n3'); await page.dispatchEvent('#pl_2', 'change');
+  await page.fill('#pv_2', '1|3'); await page.check('#pan_2');
+  assert.match(await page.locator('#props').innerText(), /STRING_SPLIT\(@cats, ','\)/); // pista bajo @cats
+  assert.match(await page.locator('#props').innerText(), /\[Campo\] In \(\?cats\)/);   // pista para el filtro
+  rt = await roundTrip();
+  assert.ok(rt.same);
+  assert.match(sqlOf(rt.x), /<Parameter Name="cats" Type="DevExpress.DataAccess.Expression">\(System.String\)\(JOIN\(\?cats\)\)<\/Parameter>/);
+  const [, vsRef, tRef] = rt.x.match(/<Item3 Ref="\d+" Description="cats" ValueSourceSettings="#Ref-(\d+)" MultiValue="true" ValueInfo="1\|3" AllowNull="true" Name="cats" Type="#Ref-(\d+)" \/>/);
+  assert.match(rt.x, new RegExp(`Ref="${tRef}" Content="System.Int32" Type="System.Type"`));
+  const lk = rt.x.match(new RegExp(`<Item\\d+ Ref="${vsRef}" ObjectType="DevExpress.XtraReports.Parameters.StaticListLookUpSettings, DevExpress.Printing.v24.2.Core">\\n      <LookUpValues>\\n([\\s\\S]*?)\\n      </LookUpValues>`))[1];
+  const vals = [...lk.matchAll(/Value="#Ref-(\d+)"( Description="([^"]*)")?/g)].map(m => [rt.x.match(new RegExp(`Ref="${m[1]}" Content="([^"]*)" Type="System.Int32" />`))[1], m[3]]);
+  assert.deepStrictEqual(vals, [['1', 'Bebidas'], ['2', 'Lácteos'], ['3', undefined]]);
+
   await page.selectOption('#ds_qmode', 'table'); await page.fill('#ds_table', 'Products'); await page.fill('#ds_qname', 'Products');
   rt = await roundTrip();
   assert.ok(rt.same);

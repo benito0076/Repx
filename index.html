@@ -136,7 +136,12 @@ function listPaths(n, prefix = '') {
 // así el .repx no lleva contraseñas. Mismo XML que genera el diseñador de DevExpress.
 const SQL_TYPES = ['String', 'Int16', 'Int32', 'Int64', 'Decimal', 'Double', 'Single', 'Boolean', 'DateTime', 'Guid', 'ByteArray'];
 // Parámetro de consulta (@nombre en el SQL) enlazado a un parámetro del informe (?nombre), como lo guarda DevExpress
-const qparamXml = (qp, params) => `<Parameter Name="${esc(qp.name)}" Type="DevExpress.DataAccess.Expression">(System.${params.find(p => p.name === qp.param)?.type || 'String'})(?${esc(qp.param)})</Parameter>`;
+// Un parámetro de varios valores se pasa como texto "a,b,c" (JOIN); en el SQL se separa con STRING_SPLIT(@nombre, ',')
+const qparamXml = (qp, params) => {
+  const p = params.find(p => p.name === qp.param);
+  const expr = p?.multi ? `(System.String)(JOIN(?${esc(qp.param)}))` : `(System.${p?.type || 'String'})(?${esc(qp.param)})`;
+  return `<Parameter Name="${esc(qp.name)}" Type="DevExpress.DataAccess.Expression">${expr}</Parameter>`;
+};
 function sqlXml(ds, params) {
   const q = ds.mode === 'table'
     ? `<Query Type="SelectQuery" Name="${esc(ds.queryName)}"><Tables><Table Name="${esc(ds.table)}" /></Tables><Columns>${ds.fields.map(f => `<Column Table="${esc(ds.table)}" Name="${esc(f.name)}" />`).join('')}</Columns></Query>`
@@ -156,7 +161,7 @@ function sqlFromXml(xmlText, dataMember, params) {
     kind: 'sql', name: x.getAttribute('Name') || 'sqlDataSource1', connection: x.getElementsByTagName('Connection')[0]?.getAttribute('Name') || '',
     mode: q.getAttribute('Type') === 'SelectQuery' ? 'table' : 'sql', sql: q.getElementsByTagName('Sql')[0]?.textContent || '',
     table: q.getElementsByTagName('Table')[0]?.getAttribute('Name') || '', queryName: dataMember, fields, dataMember,
-    qparams: [...q.getElementsByTagName('Parameter')].map(e => ({ name: e.getAttribute('Name'), param: (e.textContent.match(/^\(System\.\w+\)\(\?(\w+)\)$/) || [])[1] || '' })),
+    qparams: [...q.getElementsByTagName('Parameter')].map(e => ({ name: e.getAttribute('Name'), param: (e.textContent.match(/^\(System\.\w+\)\((?:JOIN\()?\?(\w+)\)?\)$/) || [])[1] || '' })),
   };
   return canon(sqlXml(ds, params)) === canon(xmlText) ? { ds } : { fields };
 }
@@ -224,9 +229,16 @@ function dsFromXml(root, storageItems, params) {
 }
 
 // ---------- Parámetros del informe ----------
-// report.params = [{ name, type, value, desc, visible }]; el usuario los rellena al ver el informe.
+// report.params = [{ name, type, value, desc, visible, multi, allowNull, list: [{ value, desc }] }]; el usuario los rellena
+// al ver el informe. multi = varios valores (value "a|b"); list = valores entre los que elegir (desc null = sin descripción).
 // Se usan como ?nombre en expresiones, en el filtro del informe y en los parámetros de la consulta SQL.
-const PARAM_TYPES = ['String', 'Int32', 'Int64', 'Decimal', 'Double', 'Boolean', 'DateTime'];
+const PARAM_TYPES = ['String', 'Int16', 'Int32', 'Int64', 'Decimal', 'Double', 'Single', 'Boolean', 'DateTime', 'Guid'];
+const newParam = (name, desc = '') => ({ name, type: 'String', value: '', desc, visible: true, multi: false, allowNull: false, list: [] });
+const listText = list => list.map(it => it.desc == null ? it.value : `${it.value} = ${it.desc}`).join('\n');
+const parseList = text => text.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+  const k = l.indexOf('=');
+  return k < 0 ? { value: l, desc: null } : { value: l.slice(0, k).trim(), desc: l.slice(k + 1).trim() };
+});
 
 function newReport() {
   const h = { TopMargin: 100, ReportHeader: 60, PageHeader: 30, Detail: 30, PageFooter: 30, BottomMargin: 100 };
@@ -244,12 +256,23 @@ function toRepx(r) {
   const v = r.version, short = v.split('.').slice(0, 2).join('.');
   // Parámetros: el tipo (salvo String) va en ObjectStorage, un elemento por tipo distinto, como hace DevExpress
   const types = [...new Set(r.params.map(p => p.type).filter(t => t !== 'String'))].map(t => ({ t, ref: ++ref }));
+  // Lista de valores: StaticListLookUpSettings en ObjectStorage; cada valor es un ObjectStorageInfo aparte
+  const lists = r.params.filter(p => p.list.length).map(p => ({ p, ref: ++ref, items: p.list.map(it => ({ it, ref: ++ref, vref: ++ref })) }));
+  const info = (ref, content, type) => `ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v${short}" Ref="${ref}" Content="${esc(content)}" Type="${type}" />`;
   const paramsXml = r.params.length ? '\n  <Parameters>\n' + r.params.map((p, i) => {
-    const tr = types.find(x => x.t === p.type);
-    return `    <Item${i + 1} Ref="${++ref}"${p.visible ? '' : ' Visible="false"'}${p.desc ? ` Description="${esc(p.desc)}"` : ''}${p.value !== '' ? ` ValueInfo="${esc(p.value)}"` : ''} Name="${esc(p.name)}"${tr ? ` Type="#Ref-${tr.ref}"` : ''} />`;
+    const tr = types.find(x => x.t === p.type), l = lists.find(x => x.p === p);
+    return `    <Item${i + 1} Ref="${++ref}"${p.visible ? '' : ' Visible="false"'}${p.desc ? ` Description="${esc(p.desc)}"` : ''}${l ? ` ValueSourceSettings="#Ref-${l.ref}"` : ''}${p.multi ? ' MultiValue="true"' : ''}${p.value !== '' ? ` ValueInfo="${esc(p.value)}"` : ''}${p.allowNull ? ' AllowNull="true"' : ''} Name="${esc(p.name)}"${tr ? ` Type="#Ref-${tr.ref}"` : ''} />`;
   }).join('\n') + '\n  </Parameters>' : '';
-  const objXml = types.length ? '\n  <ObjectStorage>\n' + types.map((x, i) =>
-    `    <Item${i + 1} ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v${short}" Ref="${x.ref}" Content="System.${x.t}" Type="System.Type" />`).join('\n') + '\n  </ObjectStorage>' : '';
+  const objItems = [
+    ...types.map(x => info(x.ref, 'System.' + x.t, 'System.Type')),
+    ...lists.flatMap(l => [
+      `Ref="${l.ref}" ObjectType="DevExpress.XtraReports.Parameters.StaticListLookUpSettings, DevExpress.Printing.v${short}.Core">\n      <LookUpValues>\n`
+        + l.items.map((x, j) => `        <Item${j + 1} Ref="${x.ref}" Value="#Ref-${x.vref}"${x.it.desc != null ? ` Description="${esc(x.it.desc)}"` : ''} />`).join('\n') + '\n      </LookUpValues>',
+      ...l.items.map(x => info(x.vref, x.it.value, 'System.' + l.p.type)),
+    ]),
+  ];
+  const objXml = objItems.length ? '\n  <ObjectStorage>\n' + objItems.map((x, i) =>
+    x.endsWith('</LookUpValues>') ? `    <Item${i + 1} ${x}\n    </Item${i + 1}>` : `    <Item${i + 1} ${x}`).join('\n') + '\n  </ObjectStorage>' : '';
   const exprXml = (prop, text) => `<ExpressionBindings><Item1 Ref="${++ref}" EventName="BeforePrint" PropertyName="${prop}" Expression="${esc(text.slice(1))}" /></ExpressionBindings>`;
   const font = c => `Font="Arial, ${c.fontSize}pt${c.bold ? ', style=Bold' : ''}"`;
   const item = (i, a, inner) => inner ? `<Item${i} ${a}>${inner}</Item${i}>` : `<Item${i} ${a} />`;
@@ -316,12 +339,18 @@ function fromRepx(xml) {
   r.name = root.getAttribute('Name') || 'Informe1';
   r.filter = root.getAttribute('FilterString') || '';
   const storage = [...kids(root, 'ComponentStorage'), ...kids(root, 'ObjectStorage')];
-  for (const e of kids(root, 'Parameters')) { // ponytail: parámetros multivalor, con lista de valores o con expresión se omiten (avisando)
-    const extra = [...e.attributes].some(a => !['Ref', 'Visible', 'Description', 'ValueInfo', 'Name', 'Type'].includes(a.name));
-    const tref = (e.getAttribute('Type') || '').match(/^#Ref-(\d+)$/)?.[1];
-    const type = tref ? (storage.find(i => i.getAttribute('Ref') === tref)?.getAttribute('Content') || '').replace(/^System\./, '') : 'String';
-    if (extra || e.children.length || !PARAM_TYPES.includes(type)) { skipped++; continue; }
-    r.params.push({ name: e.getAttribute('Name') || '', type, value: e.getAttribute('ValueInfo') || '', desc: e.getAttribute('Description') || '', visible: e.getAttribute('Visible') !== 'false' });
+  const byRef = attr => { const n = (attr || '').match(/^#Ref-(\d+)$/)?.[1]; return n && storage.find(i => i.getAttribute('Ref') === n); };
+  for (const e of kids(root, 'Parameters')) { // ponytail: listas de valores desde una fuente de datos y valores por expresión se omiten (avisando)
+    const extra = [...e.attributes].some(a => !['Ref', 'Visible', 'Description', 'ValueSourceSettings', 'MultiValue', 'ValueInfo', 'AllowNull', 'Name', 'Type'].includes(a.name));
+    const type = e.getAttribute('Type') ? (byRef(e.getAttribute('Type'))?.getAttribute('Content') || '').replace(/^System\./, '') : 'String';
+    const vs = e.getAttribute('ValueSourceSettings') && byRef(e.getAttribute('ValueSourceSettings'));
+    const isStatic = vs && (vs.getAttribute('ObjectType') || '').includes('StaticListLookUpSettings');
+    if (extra || e.children.length || !PARAM_TYPES.includes(type) || (e.getAttribute('ValueSourceSettings') && !isStatic)) { skipped++; continue; }
+    r.params.push({
+      name: e.getAttribute('Name') || '', type, value: e.getAttribute('ValueInfo') || '', desc: e.getAttribute('Description') || '',
+      visible: e.getAttribute('Visible') !== 'false', multi: e.getAttribute('MultiValue') === 'true', allowNull: e.getAttribute('AllowNull') === 'true',
+      list: isStatic ? [...kids(vs, 'LookUpValues')].map(it => ({ value: byRef(it.getAttribute('Value'))?.getAttribute('Content') ?? '', desc: it.getAttribute('Description') })) : [],
+    });
   }
   r.version = root.getAttribute('SerializerVersion') || r.version;
   r.pageWidth = +root.getAttribute('PageWidth') || 850;
@@ -564,13 +593,17 @@ function paramsPanel() {
       <div style="display:flex;gap:4px"><input id="pn_${i}" value="${esc(p.name)}" title="Nombre (se usa como ?nombre)">
         <select id="pt_${i}" style="width:auto">${PARAM_TYPES.map(t => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <button id="pd_${i}" title="Quitar">✕</button></div>
-      <label>Valor por defecto${p.type === 'DateTime' ? ' (AAAA-MM-DD)' : p.type === 'Boolean' ? ' (true / false)' : ''}</label><input id="pv_${i}" value="${esc(p.value)}">
+      <label>${p.multi ? 'Valores por defecto (separados por |)' : 'Valor por defecto'}${p.type === 'DateTime' ? ' (AAAA-MM-DD)' : p.type === 'Boolean' ? ' (true / false)' : ''}</label><input id="pv_${i}" value="${esc(p.value)}">
       <label>Texto que ve el usuario</label><input id="pde_${i}" value="${esc(p.desc)}">
-      <label><input id="pvis_${i}" type="checkbox" style="width:auto" ${p.visible ? 'checked' : ''}> Se pide al usuario</label></div>`).join('')
+      <label><input id="pvis_${i}" type="checkbox" style="width:auto" ${p.visible ? 'checked' : ''}> Se pide al usuario</label>
+      <label><input id="pm_${i}" type="checkbox" style="width:auto" ${p.multi ? 'checked' : ''}> Varios valores</label>
+      <label><input id="pan_${i}" type="checkbox" style="width:auto" ${p.allowNull ? 'checked' : ''}> Puede quedar vacío</label>
+      <label>Lista de valores para elegir (opcional): uno por línea, "valor = descripción"</label><textarea id="pl_${i}" rows="3" style="font:12px monospace">${esc(listText(p.list))}</textarea>
+      ${p.multi ? `<p style="color:#666;font-size:11px">Úsalo en el filtro como <code>[Campo] In (?${esc(p.name)})</code>.</p>` : ''}</div>`).join('')
     + '<p><button id="p_add">Añadir parámetro</button></p>';
   return { html, bind: () => {
     const $ = id => document.getElementById(id);
-    $('p_add').onclick = () => { let n = 1; while (ps.some(p => p.name === 'parametro' + n)) n++; ps.push({ name: 'parametro' + n, type: 'String', value: '', desc: '', visible: true }); select(null); };
+    $('p_add').onclick = () => { let n = 1; while (ps.some(p => p.name === 'parametro' + n)) n++; ps.push(newParam('parametro' + n)); select(null); };
     ps.forEach((p, i) => {
       $('pn_' + i).onchange = ev => {
         const old = p.name; p.name = ev.target.value.replace(/\W/g, '') || old;
@@ -581,6 +614,9 @@ function paramsPanel() {
       $('pv_' + i).oninput = ev => { p.value = ev.target.value; };
       $('pde_' + i).oninput = ev => { p.desc = ev.target.value; };
       $('pvis_' + i).onchange = ev => { p.visible = ev.target.checked; };
+      $('pm_' + i).onchange = ev => { p.multi = ev.target.checked; select(null); };
+      $('pan_' + i).onchange = ev => { p.allowNull = ev.target.checked; };
+      $('pl_' + i).onchange = ev => { p.list = parseList(ev.target.value); select(null); };
       $('pd_' + i).onclick = () => { ps.splice(i, 1); select(null); };
     });
   } };
@@ -602,7 +638,8 @@ function dsPanel() {
           <label>Parámetros de la consulta (@nombre en el SQL → parámetro del informe)</label>
           ${ds.qparams.map((qp, i) => `<div style="display:flex;gap:4px;align-items:center;margin:2px 0"><code style="flex:1">@${esc(qp.name)}</code>→
             <select id="qp_${i}" style="flex:1">${report.params.map(p => `<option ${p.name === qp.param ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}${report.params.some(p => p.name === qp.param) ? '' : `<option selected value="${esc(qp.param)}">(${esc(qp.param) || 'ninguno'})</option>`}</select>
-            <button id="qpdel_${i}" title="Quitar">✕</button></div>`).join('') || '<p style="color:#666;font-size:11px">Ninguno.</p>'}
+            <button id="qpdel_${i}" title="Quitar">✕</button></div>${report.params.find(p => p.name === qp.param)?.multi
+              ? `<p style="color:#666;font-size:11px;margin:0 0 4px">Varios valores: llegan como "a,b,c". En el SQL: <code>IN (SELECT value FROM STRING_SPLIT(@${esc(qp.name)}, ','))</code></p>` : ''}`).join('') || '<p style="color:#666;font-size:11px">Ninguno.</p>'}
           <p><button id="ds_qdetect">Detectar @parámetros del SQL</button></p>`}
       <label>Nombre de la consulta (DataMember)</label><input id="ds_qname" value="${esc(ds.queryName)}">
       <label>Campos: "Nombre Tipo", uno por línea</label><textarea id="ds_fields" rows="6" style="width:100%;font:12px monospace">${esc(fieldsText(ds.fields))}</textarea>
@@ -647,15 +684,15 @@ function dsPanel() {
       else {
         $('ds_text').oninput = ev => { ds.sql = ev.target.value; };
         ds.qparams.forEach((qp, i) => {
-          $('qp_' + i).onchange = ev => { qp.param = ev.target.value; };
+          $('qp_' + i).onchange = ev => { qp.param = ev.target.value; redo(); };
           $('qpdel_' + i).onclick = () => { ds.qparams.splice(i, 1); redo(); };
         });
         $('ds_qdetect').onclick = () => { // cada @nombre nuevo se enlaza al parámetro del informe del mismo nombre (se crea si no existe)
           const names = [...new Set([...ds.sql.replace(/'[^']*'/g, '').matchAll(/(?<![@\w])@([A-Za-z_]\w*)/g)].map(m => m[1]))];
           if (!names.length) return alert('No hay @parámetros en el SQL.');
-          for (const n of names) {
-            if (!ds.qparams.some(qp => qp.name === n)) ds.qparams.push({ name: n, param: n });
-            if (!report.params.some(p => p.name === n)) report.params.push({ name: n, type: 'String', value: '', desc: n, visible: true });
+          for (const n of names) if (!ds.qparams.some(qp => qp.name === n)) { // los ya enlazados no se tocan
+            ds.qparams.push({ name: n, param: n });
+            if (!report.params.some(p => p.name === n)) report.params.push(newParam(n, n));
           }
           redo();
         };
@@ -717,7 +754,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; select(null);
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros multivalor...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, sub-informes, bandas de grupo, parámetros con valores de otra fuente de datos...). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };
