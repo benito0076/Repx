@@ -241,7 +241,7 @@ const { pathToFileURL } = require('url');
   await page.fill('#f_height', '80');
   assert.strictEqual(await page.evaluate(() => report.margins[3]), 80);
 
-  // regresión: XSS en XRPictureBox.ImageSource, hijos de XRPanel, nombres únicos tras importar y bandas con '&'
+  // regresión: XSS en XRPictureBox.ImageSource, hijos de XRPanel, controles raw (XRBarCode), nombres únicos tras importar y bandas con '&'
   const panelAndXss = await page.evaluate(() => {
     const rawXml = `<?xml version="1.0" encoding="utf-8"?>
 <XtraReportsLayoutSerializer SerializerVersion="24.2.3.0" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v24.2, Version=24.2.3.0, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="TestPanel" Margins="100, 100, 100, 100" PageWidth="850" PageHeight="1100" Version="24.2" Font="Arial, 9.75pt">
@@ -253,7 +253,8 @@ const { pathToFileURL } = require('url');
         <Item2 Ref="7" ControlType="XRPictureBox" Name="picturebox1" SizeF="50,50" LocationFloat="240, 10" Sizing="ZoomImage" ImageSource="img,&quot; onerror=&quot;window.__xss=1" />
       </Controls>
     </Item2>
-    <Item3 Ref="8" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="100" />
+    <Item3 Ref="8" ControlType="SubBand" Name="SubBand1" HeightF="20" />
+    <Item4 Ref="9" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="100" />
   </Bands>
 </XtraReportsLayoutSerializer>`;
     const res = fromRepx(rawXml);
@@ -269,12 +270,13 @@ const { pathToFileURL } = require('url');
     const rtOk = toRepx(fromRepx(outXml).report) === outXml;
     return {
       skipped: res.skipped, childName: child.name, childText: child.text, addedName: added.name,
+      rawKept: panel.controls[1]?.type === 'raw' && /ControlType="XRBarCode" Name="bc1"/.test(outXml),
       xss: !!window.__xss, hasOnError: img.hasAttribute('onerror'), bandSelectVal, rtOk,
       nestedRendered: !!document.querySelector('.ctl.XRPanel .ctl.XRLabel'),
     };
   });
   assert.deepStrictEqual(panelAndXss, {
-    skipped: 1, childName: 'label1', childText: 'Dentro', addedName: 'label2',
+    skipped: 1, childName: 'label1', childText: 'Dentro', addedName: 'label2', rawKept: true,
     xss: false, hasOnError: false, bandSelectVal: 'A&B', rtOk: true, nestedRendered: true,
   });
 
@@ -448,6 +450,21 @@ const { pathToFileURL } = require('url');
   await page.click('[data-add="XRTable"]');
   await page.click('.ctl.sel .td[data-i="1"][data-j="2"]');
   assert.deepStrictEqual(await page.evaluate(() => [cellSel.i, cellSel.j]), [1, 2]);
+  // formato de celda individual desde el panel
+  await page.fill('#cs_fmt', '{0:C2}'); await page.dispatchEvent('#cs_fmt', 'change');
+  await page.check('#cs_bold');
+  assert.match(await page.evaluate(() => toRepx(report)), /Name="table1_r2c3"[^\n]*TextFormatString="\{0:C2\}" Font="Arial, 9.75pt, style=Bold"/);
+
+  // selección múltiple + alineación
+  const alignRes = await page.evaluate(() => {
+    const d = report.bands.find(b => b.type === 'Detail');
+    const a = addControl('XRLabel', d); a.x = 10; a.y = 10; a.w = 80;
+    const b = addControl('XRLabel', d); b.x = 120; b.y = 40; b.w = 60;
+    multiSel = [{ band: d, ctl: a }, { band: d, ctl: b }]; sel = multiSel[0];
+    alignSelected('left'); alignSelected('top');
+    return [b.x, b.y];
+  });
+  assert.deepStrictEqual(alignRes, [10, 10]);
 
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);

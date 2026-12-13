@@ -22,17 +22,31 @@
   .brz:hover { background: #2b6cff44; }
   .band-label { position: absolute; left: -110px; width: 100px; top: 0; font-size: 11px; color: #445; text-align: right; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .band.sel { background: #eef4ff; }
+  .band.drop { outline: 2px dashed #0a6; outline-offset: -2px; background: #eefbf5; }
   .band.subreport { background: #e8eef8; }
   .band.margin { background: repeating-linear-gradient(45deg, #fafafa, #fafafa 6px, #f0f0f0 6px, #f0f0f0 12px); }
   .ctl { position: absolute; border: 1px dotted #99a; overflow: hidden; cursor: move; padding: 0 2px; white-space: nowrap; display: flex; align-items: center; user-select: none; }
-  .ctl.XRLine { border: none; } .ctl.XRLine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #000; }
+  .ctl.XRLine { border: none; padding: 0; } .ctl.XRLine > span { width: 100%; height: 100%; display: block; }
   .ctl.XRPanel { border: 1px solid #000; padding: 0; display: block; }
+  .ctl.raw { border: 1px dashed #778; background: repeating-linear-gradient(-45deg, #f3f4f6, #f3f4f6 5px, #e7e9ee 5px, #e7e9ee 10px); color: #556; font-size: 11px; justify-content: center; }
   .ctl.XRTable > span, .ctl.XRPictureBox > span { width: 100%; height: 100%; display: flex; flex-direction: column; margin: 0 -2px; }
   .td { border: .5px solid #000; overflow: hidden; min-width: 0; white-space: nowrap; padding: 0 2px; display: flex; align-items: center; }
   .td.sel { outline: 1.5px solid #2b6cff; outline-offset: -1.5px; background: #eef4ff88; }
   .ctl.XRPictureBox { border-style: dashed; } .ctl.XRPageInfo { color: #557; } .ctl em { color: #888; font-size: 11px; margin: auto; }
   #props .cells { display: grid; gap: 2px; }
   .ctl.sel { outline: 2px solid #2b6cff; z-index: 2; }
+  .ctl.msel { outline: 2px dashed #2b6cff; z-index: 2; }
+  #alignBar { display: inline-flex; align-items: center; gap: 3px; border-left: 1px solid #ccc; padding-left: 8px; }
+  #alignBar[hidden] { display: none; }
+  #alignBar button { padding: 2px 6px; font-size: 12px; }
+  .cell-box { margin-top: 8px; padding: 6px; background: #fff; border: 1px solid #d4d8e0; border-radius: 4px; }
+  .cell-box h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; color: #2b6cff; }
+  @media print {
+    body > :not(#dlg) { display: none !important; }
+    dialog#dlg { position: static; width: auto; max-height: none; border: none; box-shadow: none; margin: 0; }
+    .dlg-bar { display: none !important; }
+    #dlgBody { max-height: none; overflow: visible; padding: 0; }
+  }
   .cg { position: absolute; top: 0; bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; z-index: 1; }
   .ctl.sel .cg:hover, .cg.on { background: #2b6cff66; }
   .ctl .rz { position: absolute; right: 0; bottom: 0; width: 8px; height: 8px; background: #2b6cff; cursor: nwse-resize; }
@@ -71,12 +85,24 @@
   <button id="reportProps">Propiedades y datos</button>
   <h3>Campos</h3>
   <div id="fields"></div>
-  <p style="color:#666;font-size:11px">Texto con <b>=</b> es expresión (<code>=[Cliente]</code>). <b>Supr</b> borra, <b>Ctrl+D</b> duplica, <b>Ctrl+Z/Y</b> deshace/rehace, <b>←↑→↓</b> mueve (Shift = 1px).</p>
+  <p style="color:#666;font-size:11px">Texto con <b>=</b> es expresión (<code>=[Cliente]</code>). Arrastra campos al lienzo. <b>Shift+Clic</b> selecciona varios. <b>Supr</b> borra, <b>Ctrl+D</b> duplica, <b>Ctrl+Z/Y</b> deshace/rehace, <b>←↑→↓</b> mueve.</p>
 </aside>
 <main>
   <div id="toolbar">
     <label><input id="snapToggle" type="checkbox" checked> Cuadrícula 5px</label>
     <label>Zoom <select id="zoomSel"><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label>
+    <span id="alignBar" hidden>
+      <button data-align="left" title="Alinear a la izquierda">⫷</button>
+      <button data-align="center" title="Centrar horizontalmente">⫿</button>
+      <button data-align="right" title="Alinear a la derecha">⫸</button>
+      <button data-align="top" title="Alinear arriba">⊤</button>
+      <button data-align="middle" title="Centrar verticalmente">⫝</button>
+      <button data-align="bottom" title="Alinear abajo">⊥</button>
+      <button data-align="sameW" title="Igualar ancho">↔</button>
+      <button data-align="sameH" title="Igualar alto">↕</button>
+      <button data-align="distH" title="Distribuir horizontalmente (3+)">⋯</button>
+      <button data-align="distV" title="Distribuir verticalmente (3+)">⋮</button>
+    </span>
     <span style="flex:1"></span>
     <button id="btnXml">Ver XML</button>
     <button id="btnPreview">Vista previa</button>
@@ -85,7 +111,7 @@
 </main>
 <div id="props"></div>
 <dialog id="dlg">
-  <div class="dlg-bar"><b id="dlgTitle"></b><span style="flex:1"></span><button id="dlgCopy" hidden>Copiar XML</button><button id="dlgClose">Cerrar</button></div>
+  <div class="dlg-bar"><b id="dlgTitle"></b><span style="flex:1"></span><button id="dlgCopy" hidden>Copiar XML</button><button id="dlgPrint" hidden>Imprimir / PDF</button><button id="dlgClose">Cerrar</button></div>
   <div id="dlgBody"></div>
 </dialog>
 
@@ -111,6 +137,10 @@ const PAGE_INFO_PREVIEW = { NumberOfTotal: '[Pág. 1 / N]', Number: '[Pág. 1]',
 const FONTS = ['Arial', 'Calibri', 'Segoe UI', 'Times New Roman', 'Verdana', 'Tahoma', 'Courier New'];
 const SIZING = ['Normal', 'ZoomImage', 'StretchImage', 'Squeeze', 'CenterImage', 'AutoSize', 'Tile'];
 const FIT = { ZoomImage: 'contain', StretchImage: 'fill', Squeeze: 'scale-down' };
+const BORDERS = ['', 'None', 'All', 'Top', 'Bottom', 'Left', 'Right', 'Top, Bottom', 'Left, Right'];
+const LINE_DIRS = ['Horizontal', 'Vertical', 'Slant', 'BackSlant'];
+const LINE_STYLES = ['Solid', 'Dash', 'Dot', 'DashDot'];
+const PAGE_BREAKS = ['', 'BeforeBand', 'AfterBand', 'BeforeBandExceptFirstEntry'];
 const getAttr = (c, name) => c.attrs?.find(([k]) => k === name)?.[1] || '';
 function setAttr(c, name, val) {
   c.attrs ||= [];
@@ -118,12 +148,32 @@ function setAttr(c, name, val) {
   if (val === '' || val == null) { if (idx >= 0) c.attrs.splice(idx, 1); }
   else if (idx >= 0) c.attrs[idx][1] = String(val);
   else c.attrs.push([name, String(val)]);
+  if (!c.attrs.length && !('type' in c)) delete c.attrs; // mantiene limpias las celdas sin atributos extra
 }
 function cssColor(v) {
   if (!v) return '';
   const m = v.trim().match(/^(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(\d{1,3}))?$/);
   if (!m) return v;
   return m[4] != null ? `rgba(${m[2]},${m[3]},${m[4]},${r2(+m[1] / 255)})` : `rgb(${m[1]},${m[2]},${m[3]})`;
+}
+function borderCss(obj, fallback = '') {
+  const b = getAttr(obj, 'Borders') || fallback;
+  if (!b) return null;
+  const col = cssColor(getAttr(obj, 'BorderColor')) || '#000', w = (+getAttr(obj, 'BorderWidth') || 1) + 'px';
+  const sides = b === 'All' ? ['Top', 'Right', 'Bottom', 'Left'] : b === 'None' ? [] : b.split(',').map(s => s.trim());
+  const out = {};
+  for (const s of ['Top', 'Right', 'Bottom', 'Left']) out['border' + s] = sides.includes(s) ? `${w} solid ${col}` : (fallback ? 'none' : '');
+  return out;
+}
+function lineSvg(c) {
+  const dir = getAttr(c, 'LineDirection') || 'Horizontal', w = +getAttr(c, 'LineWidth') || 1;
+  const st = getAttr(c, 'LineStyle') || 'Solid', col = esc(cssColor(getAttr(c, 'ForeColor')) || '#000');
+  const dash = st === 'Dash' ? '6,3' : st === 'Dot' ? '2,2' : st === 'DashDot' ? '6,2,2,2' : '';
+  const coords = dir === 'Vertical' ? 'x1="50%" y1="0" x2="50%" y2="100%"'
+    : dir === 'Slant' ? 'x1="0" y1="100%" x2="100%" y2="0"'
+    : dir === 'BackSlant' ? 'x1="0" y1="0" x2="100%" y2="100%"'
+    : 'x1="0" y1="50%" x2="100%" y2="50%"';
+  return `<svg width="100%" height="100%" style="display:block;pointer-events:none"><line ${coords} stroke="${col}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ''} /></svg>`;
 }
 function pageInfoText(c) {
   const fmt = getAttr(c, 'TextFormatString'), kind = c.pageInfo || 'NumberOfTotal';
@@ -380,7 +430,8 @@ function newReport() {
   };
 }
 
-let report = newReport(), sel = null; // sel = {band} o {band, ctl}
+let report = newReport(), sel = null, multiSel = []; // sel = {band} o {band, ctl}; multiSel = [{band, ctl}, ...]
+const isMultiSel = c => multiSel.some(x => x.ctl === c);
 
 // ---------- Exportar a .repx (serialización XML de XtraReports) ----------
 function toRepx(r) {
@@ -428,6 +479,20 @@ function toRepx(r) {
     return item(j + 1, a, exprXml('Text', cell.text, running, cell.summary));
   };
   const ctlXml = (c, i, running) => {
+    if (c.type === 'raw') {
+      const localMap = new Map(), extMap = new Map(c.refSources || []);
+      let xml = c.rawXml
+        .replace(/^<Item\d+\b/, `<Item${i + 1}`)
+        .replace(/<\/Item\d+>$/, `</Item${i + 1}>`)
+        .replace(/\bLocationFloat="[^"]*"/, `LocationFloat="${c.x}, ${c.y}"`)
+        .replace(/\bSizeF="[^"]*"/, `SizeF="${c.w},${c.h}"`)
+        .replace(/\bRef="(\d+)"/g, (_, old) => { const n = ++ref; localMap.set(old, String(n)); return `Ref="${n}"`; });
+      return xml.replace(/#Ref-(\d+)/g, (full, old) => {
+        if (localMap.has(old)) return `#Ref-${localMap.get(old)}`;
+        const dn = extMap.get(old);
+        return dn != null && srcRef.has(dn) ? `#Ref-${srcRef.get(dn)}` : full;
+      });
+    }
     let a = `Ref="${++ref}" ControlType="${c.type}" Name="${esc(c.name)}" SizeF="${c.w},${c.h}" LocationFloat="${c.x}, ${c.y}"`;
     let inner = '';
     if (c.type === 'XRLabel') {
@@ -547,12 +612,27 @@ function fromRepx(xml) {
     XRPageInfo: ['Ref', 'ControlType', 'Name', 'SizeF', 'LocationFloat', 'Font', 'TextAlignment', 'PageInfo'],
   };
   const CTL_DEFAULTS = { XRLabel: { Padding: '2,2,0,0,100' }, XRPanel: { Borders: 'All' }, XRTable: { Borders: 'All' }, XRPageInfo: { Padding: '2,2,0,0,100' } };
+  const rawCtls = []; // controles no editables conservados intactos si no tienen referencias externas desconocidas
   const parseControls = el => {
     const out = [];
     for (const c of kids(el, 'Controls')) {
       const t = c.getAttribute('ControlType');
-      if (!CONTROLS.includes(t)) { skipped++; continue; } // ponytail: gráficos, códigos de barras, sub-informes, etc. se omiten
       const [w, h] = pair(c.getAttribute('SizeF')), [x, y] = pair(c.getAttribute('LocationFloat'));
+      if (!CONTROLS.includes(t)) {
+        const rawXml = new XMLSerializer().serializeToString(c);
+        const ownRefs = new Set([...rawXml.matchAll(/\bRef="(\d+)"/g)].map(m => m[1]));
+        const extRefs = []; let broken = false;
+        for (const m of rawXml.matchAll(/#Ref-(\d+)/g)) {
+          if (ownRefs.has(m[1])) continue;
+          const target = byRef('#Ref-' + m[1]);
+          if (target?.getAttribute('Base64') != null) extRefs.push([m[1], target]);
+          else { broken = true; break; }
+        }
+        if (broken) { skipped++; continue; }
+        const rc = { type: 'raw', controlType: t || 'Control', name: c.getAttribute('Name') || t || 'control', x, y, w: w || 60, h: h || 23, rawXml, refSources: extRefs };
+        rawCtls.push(rc); out.push(rc);
+        continue;
+      }
       const ctl = {
         type: t, name: c.getAttribute('Name') || t, x, y, w, h, text: readText(c),
         ...parseFont(c.getAttribute('Font')),
@@ -619,6 +699,7 @@ function fromRepx(xml) {
   r.sources = [...parsed].filter(([i]) => i !== mainItem).map(([, d]) => d);
   for (const p of r.params) if (p.lookup) p.lookup.source = dsName(parsed.get(p.lookup.source));
   for (const d of details) d.source = parsed.has(d.source) ? dsName(parsed.get(d.source)) : ''; // ponytail: un DataSource que no es una fuente con Base64 se pierde
+  for (const rc of rawCtls) rc.refSources = rc.refSources.map(([n, el]) => [n, dsName(parsed.get(el))]);
   return { report: r, skipped };
 }
 
@@ -631,21 +712,31 @@ const place = (el, c) => Object.assign(el.style, { left: c.x + 'px', top: c.y + 
 function styleCtl(el, c) {
   place(el, c);
   const span = el.firstChild;
-  const applyFont = (target, c) => Object.assign(target.style, {
-    fontFamily: c.fontFamily || 'Arial', fontSize: c.fontSize + 'pt', fontWeight: c.bold ? 'bold' : '',
-    fontStyle: c.fontStyles?.includes('Italic') ? 'italic' : '',
-    textDecoration: [c.fontStyles?.includes('Underline') && 'underline', c.fontStyles?.includes('Strikeout') && 'line-through'].filter(Boolean).join(' '),
+  if (c.type === 'raw') { span.textContent = `${c.controlType}: ${c.name}`; return; }
+  const applyFont = (target, f) => Object.assign(target.style, {
+    fontFamily: f.fontFamily || 'Arial', fontSize: f.fontSize + 'pt', fontWeight: f.bold ? 'bold' : '',
+    fontStyle: f.fontStyles?.includes('Italic') ? 'italic' : '',
+    textDecoration: [f.fontStyles?.includes('Underline') && 'underline', f.fontStyles?.includes('Strikeout') && 'line-through'].filter(Boolean).join(' '),
   });
   const bg = cssColor(getAttr(c, 'BackColor')), fg = cssColor(getAttr(c, 'ForeColor'));
   el.style.backgroundColor = bg;
+  if (c.type === 'XRLine') { span.innerHTML = lineSvg(c); return; }
+  if (c.type === 'XRPanel') { const bc = borderCss(c, 'All'); if (bc) Object.assign(el.style, bc); return; }
   if (c.type === 'XRTable') {
     applyFont(span, c);
     el.style.color = fg;
+    const tbc = borderCss(c); if (tbc) Object.assign(el.style, tbc);
     fitCols(c);
     Object.assign(span.style, { display: 'grid', gridTemplateColumns: c.cols.map(w => w + 'px').join(' '), gridTemplateRows: c.rows.map(r => r.w + 'fr').join(' ') });
     span.innerHTML = tableLayout(c).flat().filter(o => !o.covered).map(({ cell: k, i, j, start }) => {
       const selTd = cellSel?.c === c && cellSel.i === i && cellSel.j === j ? ' sel' : '';
-      return `<div class="td${selTd}" data-i="${i}" data-j="${j}" style="grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span};${k.text.startsWith('=') ? 'color:#0a6' : ''}">${esc(show(k.text))}</div>`;
+      const cfg = cssColor(getAttr(k, 'ForeColor')), cbg = cssColor(getAttr(k, 'BackColor'));
+      const ca = getAttr(k, 'TextAlignment'), cf = getAttr(k, 'Font') ? parseFont(getAttr(k, 'Font')) : null;
+      const [, cv, ch] = (ca || '').match(/^(Top|Middle|Bottom)(\w+)$/) || [];
+      const cbc = borderCss(k);
+      const bStr = cbc ? Object.entries(cbc).filter(([, v]) => v).map(([p, v]) => `${p.replace(/[A-Z]/g, m => '-' + m.toLowerCase())}:${v}`).join(';') + ';' : '';
+      const st = `grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span};${cfg ? `color:${esc(cfg)};` : k.text.startsWith('=') ? 'color:#0a6;' : ''}${cbg ? `background:${esc(cbg)};` : ''}${cv ? `align-items:${flex[cv]};justify-content:${flex[ch]};` : ''}${cf ? `font-weight:${cf.bold ? 'bold' : 'normal'};${cf.fontStyles?.includes('Italic') ? 'font-style:italic;' : ''}` : ''}${bStr}`;
+      return `<div class="td${selTd}" data-i="${i}" data-j="${j}" style="${st}">${esc(show(k.text))}</div>`;
     }).join('')
       + c.cols.slice(0, -1).map((_, k) => `<div class="cg" data-k="${k}" style="left:${sum(c.cols.slice(0, k + 1))}px"></div>`).join('');
   }
@@ -657,9 +748,49 @@ function styleCtl(el, c) {
   applyFont(el, c);
   const wrap = getAttr(c, 'WordWrap') === 'true' || getAttr(c, 'Multiline') === 'true';
   Object.assign(el.style, { alignItems: flex[v], justifyContent: flex[h], color: fg, whiteSpace: wrap ? 'normal' : 'nowrap' });
+  const lbc = borderCss(c); if (lbc) Object.assign(el.style, lbc);
   if (c.type === 'XRPageInfo') { span.textContent = pageInfoText(c); return; }
   el.classList.toggle('expr', c.text.startsWith('='));
   span.textContent = show(c.text);
+}
+
+function updateAlignBar() {
+  if ($('alignBar')) $('alignBar').hidden = multiSel.length < 2;
+}
+function alignSelected(mode) {
+  if (multiSel.length < 2) return;
+  const items = multiSel.map(s => ({ ...s, owner: ctlOwner(s.band, s.ctl) || s.band }));
+  const a = items[0].ctl;
+  const clamp = ({ band, ctl, owner }) => {
+    const maxW = owner === band ? contentWidth() : owner.w, maxH = owner === band ? band.height : owner.h;
+    ctl.x = Math.min(Math.max(0, Math.round(ctl.x)), Math.max(0, maxW - ctl.w));
+    ctl.y = Math.min(Math.max(0, Math.round(ctl.y)), Math.max(0, maxH - ctl.h));
+  };
+  if (mode === 'left') items.forEach(({ ctl }) => { ctl.x = a.x; });
+  else if (mode === 'center') items.forEach(({ ctl }) => { ctl.x = a.x + (a.w - ctl.w) / 2; });
+  else if (mode === 'right') items.forEach(({ ctl }) => { ctl.x = a.x + a.w - ctl.w; });
+  else if (mode === 'top') items.forEach(({ ctl }) => { ctl.y = a.y; });
+  else if (mode === 'middle') items.forEach(({ ctl }) => { ctl.y = a.y + (a.h - ctl.h) / 2; });
+  else if (mode === 'bottom') items.forEach(({ ctl }) => { ctl.y = a.y + a.h - ctl.h; });
+  else if (mode === 'sameW') items.forEach(({ ctl }) => { ctl.w = a.w; if (ctl.type === 'XRTable') fitCols(ctl); });
+  else if (mode === 'sameH') items.forEach(({ ctl }) => { ctl.h = a.h; });
+  else if (mode === 'distH' && items.length >= 3) {
+    const sorted = [...items].sort((p, q) => p.ctl.x - q.ctl.x);
+    const totalW = sorted.reduce((s, it) => s + it.ctl.w, 0);
+    const span = sorted.at(-1).ctl.x + sorted.at(-1).ctl.w - sorted[0].ctl.x;
+    const gap = (span - totalW) / (sorted.length - 1);
+    let cur = sorted[0].ctl.x;
+    for (const it of sorted) { it.ctl.x = cur; cur += it.ctl.w + gap; }
+  } else if (mode === 'distV' && items.length >= 3) {
+    const sorted = [...items].sort((p, q) => p.ctl.y - q.ctl.y);
+    const totalH = sorted.reduce((s, it) => s + it.ctl.h, 0);
+    const span = sorted.at(-1).ctl.y + sorted.at(-1).ctl.h - sorted[0].ctl.y;
+    const gap = (span - totalH) / (sorted.length - 1);
+    let cur = sorted[0].ctl.y;
+    for (const it of sorted) { it.ctl.y = cur; cur += it.ctl.h + gap; }
+  }
+  items.forEach(clamp);
+  render(); showProps(); snapshot();
 }
 
 function render() {
@@ -679,13 +810,39 @@ function render() {
       if (e.target.className === 'brz') return bandResize(e, band, bEl);
       if (e.target === bEl || e.target.className === 'band-label') select({ band });
     };
+    if (!det) {
+      bEl.ondragover = e => { e.preventDefault(); bEl.classList.add('drop'); };
+      bEl.ondragleave = () => bEl.classList.remove('drop');
+      bEl.ondrop = e => {
+        e.preventDefault(); bEl.classList.remove('drop');
+        const ex = e.dataTransfer?.getData('text/plain');
+        if (!ex || !ex.startsWith('=')) return;
+        const rect = bEl.getBoundingClientRect ? bEl.getBoundingClientRect() : { left: 0, top: 0 };
+        const x = snap(Math.max(0, (e.clientX - rect.left) / zoom)), y = snap(Math.max(0, (e.clientY - rect.top) / zoom));
+        const c = addControl('XRLabel', band);
+        if (!c) return;
+        c.text = ex;
+        c.x = Math.min(x, Math.max(0, contentWidth() - c.w));
+        c.y = Math.min(y, Math.max(0, band.height - c.h));
+        select({ band, ctl: c });
+      };
+    }
     const renderCtl = (c, owner) => {
       const el = document.createElement('div');
-      el.className = `ctl ${c.type}` + (sel?.ctl === c ? ' sel' : '');
-      el.innerHTML = '<span></span><div class="rz"></div>';
+      const isPrim = sel?.ctl === c, isSec = !isPrim && isMultiSel(c);
+      el.className = `ctl ${c.type}` + (isPrim ? ' sel' : isSec ? ' msel' : '');
+      el.innerHTML = c.type === 'raw' ? '<span></span>' : '<span></span><div class="rz"></div>';
       styleCtl(el, c);
       el.onpointerdown = e => {
         if (e.target.classList.contains('cg')) return colDrag(e, band, c, +e.target.dataset.k);
+        if (e.shiftKey) {
+          e.stopPropagation();
+          const idx = multiSel.findIndex(x => x.ctl === c);
+          if (idx >= 0 && multiSel.length > 1) { multiSel.splice(idx, 1); sel = multiSel.at(-1); }
+          else if (idx < 0) { multiSel.push({ band, ctl: c }); sel = { band, ctl: c }; }
+          render(); showProps(); renderFields(); updateAlignBar();
+          return;
+        }
         if (c.type === 'XRTable' && e.target.classList.contains('td')) {
           const nextCell = { c, i: +e.target.dataset.i, j: +e.target.dataset.j };
           const changed = !cellSel || cellSel.c !== c || cellSel.i !== nextCell.i || cellSel.j !== nextCell.j;
@@ -700,6 +857,7 @@ function render() {
     for (const c of band.controls) bEl.appendChild(renderCtl(c, band));
     page.appendChild(bEl);
   }
+  updateAlignBar();
 }
 
 function bandResize(e, band, bEl) {
@@ -734,12 +892,25 @@ function colDrag(e, band, c, k) {
 
 function drag(e, band, c, el, resize, owner = band) {
   e.stopPropagation();
-  if (sel?.ctl !== c) select({ band, ctl: c });
+  const groupMove = !resize && multiSel.length > 1 && isMultiSel(c);
+  if (!groupMove && sel?.ctl !== c) select({ band, ctl: c });
   el = [...page.querySelectorAll('.ctl.sel')][0];
   const sx = e.clientX, sy = e.clientY, o = { ...c }, oCols = c.cols ? [...c.cols] : null;
   const maxW = owner === band ? contentWidth() : owner.w, maxH = owner === band ? band.height : owner.h;
+  const groupOrig = groupMove ? multiSel.map(s => {
+    const ow = ctlOwner(s.band, s.ctl) || s.band;
+    return { ...s, ox: s.ctl.x, oy: s.ctl.y, maxW: ow === s.band ? contentWidth() : ow.w, maxH: ow === s.band ? s.band.height : ow.h };
+  }) : null;
   const move = ev => {
     const dx = (ev.clientX - sx) / zoom, dy = (ev.clientY - sy) / zoom;
+    if (groupOrig) {
+      for (const it of groupOrig) {
+        it.ctl.x = Math.min(Math.max(0, snap(it.ox + dx)), Math.max(0, it.maxW - it.ctl.w));
+        it.ctl.y = Math.min(Math.max(0, snap(it.oy + dy)), Math.max(0, it.maxH - it.ctl.h));
+      }
+      render();
+      return;
+    }
     if (resize) {
       c.w = Math.max(GRID, snap(o.w + dx)); c.h = Math.max(1, snap(o.h + dy));
       if (c.type === 'XRTable') { c.cols = [...oCols]; fitCols(c); styleCtl(el, c); return; }
@@ -771,15 +942,18 @@ function field(label, obj, key, type = 'text', opts, onChange) {
     inp.onchange = () => snapshot();
   } };
 }
-function attrField(label, c, attrName, placeholder = '', checkbox = false) {
+function attrField(label, c, attrName, placeholder = '', opts = null) {
   const id = 'fa_' + attrName, val = getAttr(c, attrName);
-  const input = checkbox
+  const input = opts === true
     ? `<input id="${id}" type="checkbox" style="width:auto" ${val === 'true' ? 'checked' : ''}>`
+    : Array.isArray(opts)
+    ? `<select id="${id}">${opts.map(o => `<option value="${esc(o)}" ${o === val ? 'selected' : ''}>${esc(o) || '(por defecto)'}</option>`).join('')}</select>`
     : `<input id="${id}" value="${esc(val)}" placeholder="${esc(placeholder)}">`;
   return { html: `<label>${label}</label>${input}`, bind: () => {
     const inp = $(id);
-    inp.oninput = ev => { setAttr(c, attrName, checkbox ? (ev.target.checked ? 'true' : '') : ev.target.value.trim()); render(); };
-    inp.onchange = () => snapshot();
+    const apply = ev => { setAttr(c, attrName, opts === true ? (ev.target.checked ? 'true' : '') : ev.target.value.trim()); render(); };
+    inp.oninput = apply;
+    inp.onchange = ev => { apply(ev); snapshot(); };
   } };
 }
 function italicField(c) {
@@ -884,6 +1058,12 @@ function showProps() {
   let fs = [];
   if (sel?.ctl) {
     const c = sel.ctl;
+    if (c.type === 'raw') {
+      fs = [
+        { html: `<p style="color:#555;font-size:12px">Control <code>${esc(c.controlType)}</code> "${esc(c.name)}" no editable aquí. Se conserva intacto al guardar (puedes moverlo o borrarlo con Supr).</p>`, bind: () => {} },
+        field('X', c, 'x', 'number'), field('Y', c, 'y', 'number'), field('Ancho', c, 'w', 'number'), field('Alto', c, 'h', 'number'),
+      ];
+    } else {
     const fontOpts = [...new Set([c.fontFamily || 'Arial', ...FONTS])];
     const alignOpts = ['Top', 'Middle', 'Bottom'].flatMap(v => ['Left', 'Center', 'Right'].map(h => v + h));
     fs = [field('Nombre', c, 'name'), field('X', c, 'x', 'number'), field('Y', c, 'y', 'number'), field('Ancho', c, 'w', 'number'), field('Alto', c, 'h', 'number')];
@@ -895,7 +1075,16 @@ function showProps() {
       field('Alineación', c, 'align', 'text', alignOpts),
       attrField('Color de texto', c, 'ForeColor', 'Navy o #333333'),
       attrField('Color de fondo', c, 'BackColor', 'LightGray o #f5f5f5'),
+      attrField('Bordes', c, 'Borders', '', BORDERS),
+      attrField('Color de borde', c, 'BorderColor', '#000000'),
+      attrField('Grosor de borde', c, 'BorderWidth', '1'),
       attrField('Ajuste de línea (WordWrap)', c, 'WordWrap', '', true),
+    );
+    if (c.type === 'XRLine') fs.push(
+      attrField('Dirección', c, 'LineDirection', '', ['', ...LINE_DIRS]),
+      attrField('Grosor (px)', c, 'LineWidth', '1'),
+      attrField('Estilo de línea', c, 'LineStyle', '', ['', ...LINE_STYLES]),
+      attrField('Color', c, 'ForeColor', '#000000'),
     );
     if (c.type === 'XRPageInfo') fs.push(
       field('Contenido (PageInfo)', c, 'pageInfo', 'text', PAGE_INFO),
@@ -906,19 +1095,48 @@ function showProps() {
       attrField('Color de texto', c, 'ForeColor', 'Navy o #333333'),
       attrField('Color de fondo', c, 'BackColor', 'LightGray o #f5f5f5'),
     );
-    if (c.type === 'XRPanel') fs.push(attrField('Color de fondo', c, 'BackColor', 'LightGray o #f5f5f5'));
+    if (c.type === 'XRPanel') fs.push(
+      attrField('Color de fondo', c, 'BackColor', 'LightGray o #f5f5f5'),
+      attrField('Bordes', c, 'Borders', '', BORDERS),
+      attrField('Color de borde', c, 'BorderColor', '#000000'),
+      attrField('Grosor de borde', c, 'BorderWidth', '1'),
+    );
     if (c.type === 'XRTable') {
       fitCols(c);
       const nr = c.rows.length, nc = c.cols.length, grid = `class="cells" style="grid-template-columns:repeat(${nc},1fr)"`, L = tableLayout(c);
       if (cellSel?.c !== c || !L[cellSel.i]?.[cellSel.j] || L[cellSel.i][cellSel.j].covered) cellSel = null;
-      fs.push(field('Fuente', c, 'fontFamily', 'text', fontOpts), field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'), italicField(c), {
+      fs.push(field('Fuente', c, 'fontFamily', 'text', fontOpts), field('Tamaño (pt)', c, 'fontSize', 'number'), field('Negrita', c, 'bold', 'checkbox'), italicField(c),
+        attrField('Bordes de tabla', c, 'Borders', '', BORDERS), {
         html: `<label>Filas × columnas</label><div style="display:flex;gap:4px"><input id="t_rows" type="number" min="1" value="${nr}"><input id="t_cols" type="number" min="1" value="${nc}"></div>
           <label>Ancho de columnas</label><div ${grid}>${c.cols.map((w, k) => `<input id="col_${k}" type="number" min="1" value="${w}">`).join('')}</div>
           <label>Celdas (=[Campo] para expresión)</label><div ${grid}>${L.flat().filter(o => !o.covered).map(({ cell: k, i, j, start }) =>
             `<input id="cell_${i}_${j}" value="${esc(k.text)}" style="grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span}${cellSel?.i === i && cellSel?.j === j ? ';outline:2px solid #2b6cff' : ''}">`).join('')}</div>
-          <div style="display:flex;gap:4px;margin-top:4px"><button id="t_merge" title="Combinar con la celda de la derecha">Unir →</button><button id="t_mergeDown" title="Combinar con la celda de abajo">Unir ↓</button><button id="t_split">Separar</button></div>`,
+          <div style="display:flex;gap:4px;margin-top:4px"><button id="t_merge" title="Combinar con la celda de la derecha">Unir →</button><button id="t_mergeDown" title="Combinar con la celda de abajo">Unir ↓</button><button id="t_split">Separar</button></div>
+          <div id="cellStyleBox"></div>`,
         bind: () => {
           const redo = () => { render(); showProps(); snapshot(); };
+          const renderCellStyle = () => {
+            const box = $('cellStyleBox'); if (!box) return;
+            const k = cellSel?.c === c ? c.rows[cellSel.i]?.cells[cellSel.j] : null;
+            if (!k) { box.innerHTML = ''; return; }
+            const cf = getAttr(k, 'Font') ? parseFont(getAttr(k, 'Font')) : null;
+            const ca = getAttr(k, 'TextAlignment'), cb = getAttr(k, 'Borders');
+            box.innerHTML = `<div class="cell-box"><h4>Celda F${cellSel.i + 1} C${cellSel.j + 1}</h4>
+              <label>Formato</label><input id="cs_fmt" value="${esc(getAttr(k, 'TextFormatString'))}" placeholder="{0:C2}">
+              <label>Alineación</label><select id="cs_align">${['', ...alignOpts].map(o => `<option value="${o}" ${o === ca ? 'selected' : ''}>${o || '(heredar)'}</option>`).join('')}</select>
+              <label><input id="cs_bold" type="checkbox" style="width:auto" ${cf?.bold ? 'checked' : ''}> Negrita en celda</label>
+              <label>Color texto</label><input id="cs_fg" value="${esc(getAttr(k, 'ForeColor'))}" placeholder="Navy o #333">
+              <label>Color fondo</label><input id="cs_bg" value="${esc(getAttr(k, 'BackColor'))}" placeholder="#eee">
+              <label>Bordes</label><select id="cs_brd">${BORDERS.map(o => `<option value="${esc(o)}" ${o === cb ? 'selected' : ''}>${esc(o) || '(heredar)'}</option>`).join('')}</select></div>`;
+            const bindAttr = (id, name) => { const el = $(id); el.oninput = () => { setAttr(k, name, el.value.trim()); render(); }; el.onchange = () => { setAttr(k, name, el.value.trim()); render(); snapshot(); }; };
+            bindAttr('cs_fmt', 'TextFormatString'); bindAttr('cs_align', 'TextAlignment'); bindAttr('cs_fg', 'ForeColor'); bindAttr('cs_bg', 'BackColor'); bindAttr('cs_brd', 'Borders');
+            $('cs_bold').onchange = ev => {
+              if (ev.target.checked) setAttr(k, 'Font', formatFont({ fontFamily: c.fontFamily, fontSize: c.fontSize, bold: true, fontStyles: c.fontStyles }));
+              else setAttr(k, 'Font', '');
+              render(); snapshot();
+            };
+          };
+          renderCellStyle();
           $('t_rows').onchange = $('t_cols').onchange = () => { resizeTable(c, +$('t_rows').value, +$('t_cols').value); redo(); };
           c.cols.forEach((_, k) => document.getElementById(`col_${k}`).onchange = ev => {
             c.cols[k] = Math.max(1, +ev.target.value || 1); c.w = r2(sum(c.cols)); redo(); // la tabla crece/encoge con sus columnas
@@ -927,7 +1145,7 @@ function showProps() {
             const inp = document.getElementById(`cell_${i}_${j}`);
             inp.oninput = () => { k.text = inp.value; render(); };
             inp.onchange = () => snapshot();
-            inp.onfocus = () => { cellSel = { c, i, j }; render(); };
+            inp.onfocus = () => { cellSel = { c, i, j }; render(); renderCellStyle(); };
           });
           const join = (k, other) => { if (other.text) k.text = k.text ? k.text + ' ' + other.text : other.text; other.text = ''; };
           $('t_merge').onclick = () => { // combina la celda seleccionada con la de su derecha
@@ -957,9 +1175,10 @@ function showProps() {
       html: '<label>Imagen incrustada</label><input id="p_file" type="file" accept="image/*">',
       bind: () => $('p_file').onchange = () => {
         const f = $('p_file').files[0]; if (!f?.size) return;
-        const rd = new FileReader(); rd.onload = () => { c.src = rd.result; c.url = ''; render(); showProps(); }; rd.readAsDataURL(f);
+        const rd = new FileReader(); rd.onload = () => { c.src = rd.result; c.url = ''; render(); showProps(); snapshot(); }; rd.readAsDataURL(f);
       },
     }, field('o URL / =[Campo]', c, 'url'), field('Ajuste', c, 'sizing', 'text', SIZING));
+    }
     const moveTo = { band: sel.band.name };
     const targets = flatBands().map(x => x.band).filter(b => b.type !== 'DetailReport');
     const bf = field('Banda', moveTo, 'band', 'text', targets.map(b => b.name));
@@ -975,9 +1194,16 @@ function showProps() {
       if (!inSub && b.type === 'BottomMargin') report.margins[3] = b.height;
     };
     fs = det ? [detailReportProps(b)] : [field(`Alto de ${esc(b.name)}`, b, 'height', 'number', null, syncMargin)];
-    if (b.type === 'GroupHeader') fs.push(...groupProps(b));
-    if (b.type === 'Detail') fs.push(fieldsProp(b, 'Ordenar el detalle por'));
-    if (b.type === 'GroupFooter') fs.push(field('Mantener junto a', b, 'union', 'text', ['None', 'WholePage', 'WithLastDetail']));
+    if (b.type === 'GroupHeader') fs.push(...groupProps(b), attrField('Repetir en cada página (RepeatEveryPage)', b, 'RepeatEveryPage', '', true),
+      attrField('Mantener junto (KeepTogether)', b, 'KeepTogether', '', true), attrField('Salto de página (PageBreak)', b, 'PageBreak', '', PAGE_BREAKS));
+    if (b.type === 'Detail') fs.push(fieldsProp(b, 'Ordenar el detalle por'), attrField('Mantener junto (KeepTogether)', b, 'KeepTogether', '', true),
+      attrField('Salto de página (PageBreak)', b, 'PageBreak', '', ['', 'BeforeBand', 'AfterBand']));
+    if (b.type === 'GroupFooter') fs.push(field('Mantener junto a', b, 'union', 'text', ['None', 'WholePage', 'WithLastDetail']),
+      attrField('Imprimir al pie de página (PrintAtBottom)', b, 'PrintAtBottom', '', true), attrField('Mantener junto (KeepTogether)', b, 'KeepTogether', '', true),
+      attrField('Salto de página (PageBreak)', b, 'PageBreak', '', ['', 'BeforeBand', 'AfterBand']));
+    if (b.type === 'ReportFooter') fs.push(attrField('Imprimir al pie de página (PrintAtBottom)', b, 'PrintAtBottom', '', true),
+      attrField('Mantener junto (KeepTogether)', b, 'KeepTogether', '', true), attrField('Salto de página (PageBreak)', b, 'PageBreak', '', ['', 'BeforeBand', 'AfterBand']));
+    if (b.type === 'ReportHeader') fs.push(attrField('Salto de página (PageBreak)', b, 'PageBreak', '', ['', 'AfterBand']));
     // las bandas nuevas van a la lista de la banda elegida; si es un sub-informe, dentro de él
     const into = det ? b.bands : listOf(b), where = det || inSub ? ' (en ' + esc(ctxOf(b).name) + ')' : '';
     const allowed = into === report.bands ? BANDS : ['ReportHeader', 'Detail', 'ReportFooter'];
@@ -1104,10 +1330,13 @@ function paramsPanel() {
 let dsEdit = 0; // fuente que se edita en el panel: 0 = la del informe, n = report.sources[n - 1]
 const jsonConnMode = new WeakSet(); // fuentes JSON en modo conexión de aplicación (incluso mientras se borra el campo)
 const isJsonConn = ds => !!ds.connectionName || jsonConnMode.has(ds);
-// Cambia el nombre de una fuente en las listas de valores y sub-informes que la usan (to = null: la fuente se quita)
+// Cambia el nombre de una fuente en las listas de valores, sub-informes y controles raw que la usan (to = null: la fuente se quita)
 function renameSource(from, to) {
   for (const p of report.params) if (p.lookup?.source === from) { if (to) p.lookup.source = to; else p.lookup = null; }
-  for (const { band } of flatBands()) if (band.type === 'DetailReport' && band.source === from) band.source = to || '';
+  for (const { band } of flatBands()) {
+    if (band.type === 'DetailReport' && band.source === from) band.source = to || '';
+    for (const c of allControls(band.controls)) if (c.refSources) for (const r of c.refSources) if (r[1] === from) r[1] = to || '';
+  }
 }
 function dsPanel() {
   if (dsEdit > report.sources.length) dsEdit = 0;
@@ -1221,13 +1450,16 @@ function dsPanel() {
   } };
 }
 
-// Lista de campos: clic = pone [campo] en la etiqueta o celda seleccionada, o crea una etiqueta en el detalle
+// Lista de campos: clic o arrastrar al lienzo = pone [campo] en la etiqueta o celda, o crea una etiqueta donde se suelte
 function renderFields() {
   const el = document.getElementById('fields'), fields = ctxFields(sel?.band).map(f => '=[' + f + ']');
   const items = [...fields, ...report.params.map(p => '=?' + p.name)];
   el.innerHTML = (fields.length ? '' : `<p style="color:#666;font-size:11px">${report.ds?.raw ? 'Campos no disponibles para esta fuente: escribe =[Campo] a mano.' : 'Añade una fuente de datos en "Propiedades y datos".'}</p>`)
-    + items.map(x => `<div title="Clic para insertar">${esc(x.startsWith('=?') ? x.slice(1) : x.slice(2, -1))}</div>`).join('');
-  [...el.querySelectorAll('div')].forEach((d, i) => d.onclick = () => insertField(items[i]));
+    + items.map(x => `<div draggable="true" title="Clic para insertar o arrastra a una banda">${esc(x.startsWith('=?') ? x.slice(1) : x.slice(2, -1))}</div>`).join('');
+  [...el.querySelectorAll('div')].forEach((d, i) => {
+    d.onclick = () => insertField(items[i]);
+    d.ondragstart = ev => ev.dataTransfer?.setData('text/plain', items[i]);
+  });
 }
 function insertField(ex) {
   const c = sel?.ctl;
@@ -1270,13 +1502,14 @@ function restoreHistory(idx) {
   const nb = bName && flatBands().map(x => x.band).find(b => b.name === bName);
   const nc = nb && cName && allControls(nb.controls).find(c => c.name === cName);
   sel = nc ? { band: nb, ctl: nc } : nb ? { band: nb } : null;
+  multiSel = sel?.ctl ? [sel] : [];
   render(); showProps(); renderFields(); updateUndoBtns();
   inHistory = false;
 }
 const undo = () => restoreHistory(hIdx - 1);
 const redo = () => restoreHistory(hIdx + 1);
 
-function select(s) { sel = s; render(); showProps(); renderFields(); snapshot(); }
+function select(s) { sel = s; multiSel = s?.ctl ? [s] : []; render(); showProps(); renderFields(); snapshot(); }
 
 // ---------- Acciones ----------
 document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addControl(b.dataset.add));
@@ -1307,60 +1540,171 @@ function duplicateControl(band, ctl) {
   select({ band, ctl: clone });
   return clone;
 }
-function evalPreviewExpr(text, row) {
-  if (!text.startsWith('=')) return text;
-  let expr = text.slice(1).trim();
-  const fieldVal = path => path.split('.').reduce((o, k) => (o != null ? o[k] : ''), row);
+function formatPreviewVal(val, fmt) {
+  if (!fmt) return val == null ? '' : String(val);
+  const pad2 = n => String(n).padStart(2, '0');
+  const formatToken = (v, spec) => {
+    if (v == null || v === '') return '';
+    if (!spec) return String(v);
+    const num = typeof v === 'number' ? v : (v !== '' && !isNaN(Number(v)) ? Number(v) : NaN);
+    const cm = spec.match(/^([CNFP])(\d*)$/i);
+    if (cm && !isNaN(num)) {
+      const k = cm[1].toUpperCase(), d = cm[2] !== '' ? +cm[2] : 2;
+      if (k === 'P') return (num * 100).toFixed(d) + '%';
+      if (k === 'F') return num.toFixed(d);
+      const s = num.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+      return k === 'C' ? '$' + s : s;
+    }
+    if (/^[0#.,]+$/.test(spec) && !isNaN(num)) {
+      const dec = (spec.split('.')[1] || '').length;
+      return num.toFixed(dec);
+    }
+    if (/[yMdHm]/.test(spec)) {
+      const dt = new Date(v);
+      if (!isNaN(dt.getTime())) {
+        return spec
+          .replace(/yyyy/g, dt.getFullYear())
+          .replace(/MM/g, pad2(dt.getMonth() + 1))
+          .replace(/dd/g, pad2(dt.getDate()))
+          .replace(/HH/g, pad2(dt.getHours()))
+          .replace(/mm/g, pad2(dt.getMinutes()));
+      }
+    }
+    return String(v);
+  };
+  return fmt.replace(/\{0(?::([^}]*))?\}/g, (_, spec) => formatToken(val, spec));
+}
+const pathVal = (obj, path) => (path ? path.split('.').reduce((o, k) => (o != null ? o[k] : undefined), obj) : obj);
+function sortRows(rows, fields) {
+  const active = (fields || []).filter(f => f.field && f.sort !== 'None');
+  if (!active.length) return [...rows];
+  return [...rows].sort((a, b) => {
+    for (const { field, sort } of active) {
+      const va = pathVal(a, field), vb = pathVal(b, field);
+      if (va === vb) continue;
+      const cmp = (typeof va === 'number' && typeof vb === 'number') ? va - vb : String(va ?? '').localeCompare(String(vb ?? ''));
+      if (cmp) return sort === 'Descending' ? -cmp : cmp;
+    }
+    return 0;
+  });
+}
+function evalPreviewExpr(text, row, scopeRows = [], fmt = '') {
+  if (!text.startsWith('=')) return formatPreviewVal(text, fmt);
+  const expr = text.slice(1).trim();
+  const agg = (fn, f) => {
+    const fnL = fn.toLowerCase();
+    if (fnL === 'sumcount') return f ? scopeRows.filter(r => pathVal(r, f) != null).length : scopeRows.length;
+    const nums = scopeRows.map(r => Number(pathVal(r, f))).filter(n => !isNaN(n));
+    if (!nums.length) return 0;
+    if (fnL === 'sumsum') return nums.reduce((a, b) => a + b, 0);
+    if (fnL === 'sumavg') return nums.reduce((a, b) => a + b, 0) / nums.length;
+    if (fnL === 'summin') return Math.min(...nums);
+    if (fnL === 'summax') return Math.max(...nums);
+    return 0;
+  };
+  const singleSum = expr.match(/^(sum(?:Sum|Count|Avg|Min|Max))\(\s*(?:\[([^\]]+)\])?\s*\)$/i);
+  if (singleSum) return formatPreviewVal(agg(singleSum[1], singleSum[2]), fmt);
   const singleField = expr.match(/^\[([^\]]+)\]$/);
-  if (singleField) return String(fieldVal(singleField[1]) ?? '');
+  if (singleField) return formatPreviewVal(pathVal(row, singleField[1]) ?? '', fmt);
   const singleParam = expr.match(/^\?(\w+)$/);
-  if (singleParam) return String(report.params.find(p => p.name === singleParam[1])?.value ?? '');
-  return expr
-    .replace(/\[([^\]]+)\]/g, (_, f) => String(fieldVal(f) ?? ''))
+  if (singleParam) return formatPreviewVal(report.params.find(p => p.name === singleParam[1])?.value ?? '', fmt);
+  const out = expr
+    .replace(/\b(sum(?:Sum|Count|Avg|Min|Max))\(\s*(?:\[([^\]]+)\])?\s*\)/gi, (_, fn, f) => String(agg(fn, f)))
+    .replace(/\[([^\]]+)\]/g, (_, f) => String(pathVal(row, f) ?? ''))
     .replace(/\?(\w+)/g, (_, p) => String(report.params.find(x => x.name === p)?.value ?? ''));
+  return formatPreviewVal(out, fmt);
 }
 function buildJsonPreview() {
   const ds = report.ds;
   if (!ds || ds.raw || ds.kind === 'sql' || !ds.json) return '<p style="color:#555">Carga datos de ejemplo JSON en <b>Propiedades y datos</b> para ver una vista previa con filas reales.</p>';
   let data; try { data = JSON.parse(ds.json); } catch { return '<p>JSON no válido.</p>'; }
-  let rows = ds.dataMember ? ds.dataMember.split('.').reduce((o, k) => o?.[k], data) : data;
-  rows = Array.isArray(rows) ? rows : rows != null ? [rows] : [];
-  const sample = rows.slice(0, 50), cw = contentWidth();
-  const renderPrevCtl = (c, row) => {
+  const resolveRows = (dm, parentRow, parentDm) => {
+    let raw = undefined;
+    if (parentRow && dm) {
+      const rel = parentDm && dm.startsWith(parentDm + '.') ? dm.slice(parentDm.length + 1) : dm;
+      raw = pathVal(parentRow, rel);
+    }
+    if (raw === undefined) raw = dm ? pathVal(data, dm) : data;
+    return Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+  };
+  const rootRows = resolveRows(ds.dataMember), cw = contentWidth();
+  const renderPrevCtl = (c, row, scopeRows, allRows) => {
+    if (c.type === 'raw') return `<div style="position:absolute;left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;border:1px dashed #889;background:#f4f5f7;color:#667;font-size:10px;display:flex;align-items:center;justify-content:center">${esc(c.controlType)}</div>`;
     const fg = cssColor(getAttr(c, 'ForeColor')), bg = cssColor(getAttr(c, 'BackColor'));
-    const st = `position:absolute;left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;overflow:hidden;font-family:${esc(c.fontFamily || 'Arial')};font-size:${c.fontSize}pt;${c.bold ? 'font-weight:bold;' : ''}${c.fontStyles?.includes('Italic') ? 'font-style:italic;' : ''}${fg ? `color:${esc(fg)};` : ''}${bg ? `background:${esc(bg)};` : ''}`;
-    if (c.type === 'XRLine') return `<div style="${st}"><div style="position:relative;top:50%;border-top:1px solid #000"></div></div>`;
-    if (c.type === 'XRPanel') return `<div style="${st}border:1px solid #000">${(c.controls || []).map(ch => renderPrevCtl(ch, row)).join('')}</div>`;
+    const bc = borderCss(c, c.type === 'XRPanel' ? 'All' : '');
+    const bStr = bc ? Object.entries(bc).filter(([, v]) => v).map(([p, v]) => `${p.replace(/[A-Z]/g, m => '-' + m.toLowerCase())}:${v}`).join(';') + ';' : '';
+    const st = `position:absolute;left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;overflow:hidden;font-family:${esc(c.fontFamily || 'Arial')};font-size:${c.fontSize}pt;${c.bold ? 'font-weight:bold;' : ''}${c.fontStyles?.includes('Italic') ? 'font-style:italic;' : ''}${fg ? `color:${esc(fg)};` : ''}${bg ? `background:${esc(bg)};` : ''}${bStr}`;
+    if (c.type === 'XRLine') return `<div style="${st}">${lineSvg(c)}</div>`;
+    if (c.type === 'XRPanel') return `<div style="${st}">${(c.controls || []).map(ch => renderPrevCtl(ch, row, scopeRows, allRows)).join('')}</div>`;
     if (c.type === 'XRPictureBox') {
-      const src = c.url ? evalPreviewExpr(c.url, row) : c.src;
+      const src = c.url ? evalPreviewExpr(c.url, row, scopeRows) : c.src;
       return `<div style="${st}">${src ? `<img src="${esc(src)}" style="width:100%;height:100%;object-fit:${FIT[c.sizing] || 'none'}">` : ''}</div>`;
     }
+    const ctlScope = c.summary?.find(([k]) => k === 'Running')?.[1] === 'Report' ? allRows : scopeRows;
     if (c.type === 'XRTable') {
       fitCols(c);
-      const cells = tableLayout(c).flat().filter(o => !o.covered).map(({ cell: k, i, start }) =>
-        `<div style="border:.5px solid #000;padding:0 2px;overflow:hidden;grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span}">${esc(evalPreviewExpr(k.text, row))}</div>`).join('');
+      const cells = tableLayout(c).flat().filter(o => !o.covered).map(({ cell: k, i, start }) => {
+        const cScope = k.summary?.find(([a]) => a === 'Running')?.[1] === 'Report' ? allRows : scopeRows;
+        const cfg = cssColor(getAttr(k, 'ForeColor')), cbg = cssColor(getAttr(k, 'BackColor'));
+        const cf = getAttr(k, 'Font') ? parseFont(getAttr(k, 'Font')) : null;
+        const [, cv, ch] = (getAttr(k, 'TextAlignment') || '').match(/^(Top|Middle|Bottom)(\w+)$/) || [];
+        return `<div style="border:.5px solid #000;padding:0 2px;overflow:hidden;display:flex;${cv ? `align-items:${flex[cv]};justify-content:${flex[ch]};` : 'align-items:center;'}${cfg ? `color:${esc(cfg)};` : ''}${cbg ? `background:${esc(cbg)};` : ''}${cf?.bold ? 'font-weight:bold;' : ''}grid-area:${i + 1}/${start + 1}/span ${k.rowSpan}/span ${k.span}">${esc(evalPreviewExpr(k.text, row, cScope, getAttr(k, 'TextFormatString')))}</div>`;
+      }).join('');
       return `<div style="${st}display:grid;grid-template-columns:${c.cols.map(w => w + 'px').join(' ')};grid-template-rows:${c.rows.map(r => r.w + 'fr').join(' ')}">${cells}</div>`;
     }
     const [, v, h] = c.align.match(/^(Top|Middle|Bottom)(\w+)$/) || [, 'Top', 'Left'];
-    const txt = c.type === 'XRPageInfo' ? pageInfoText(c) : evalPreviewExpr(c.text, row);
-    return `<div style="${st}display:flex;align-items:${flex[v]};justify-content:${flex[h]};padding:0 2px">${esc(txt)}</div>`;
+    const wrap = getAttr(c, 'WordWrap') === 'true' || getAttr(c, 'Multiline') === 'true';
+    const txt = c.type === 'XRPageInfo' ? pageInfoText(c) : evalPreviewExpr(c.text, row, ctlScope, getAttr(c, 'TextFormatString'));
+    return `<div style="${st}display:flex;align-items:${flex[v]};justify-content:${flex[h]};padding:0 2px;white-space:${wrap ? 'normal' : 'nowrap'}">${esc(txt)}</div>`;
   };
-  const renderBand = (b, row) => `<div style="position:relative;width:${cw}px;height:${b.height}px">${b.controls.map(c => renderPrevCtl(c, row)).join('')}</div>`;
-  const parts = [];
-  for (const b of report.bands) {
-    if (b.type === 'TopMargin' || b.type === 'BottomMargin' || b.type === 'DetailReport') continue;
-    if (b.type === 'Detail') for (const row of sample) parts.push(renderBand(b, row));
-    else parts.push(renderBand(b, sample[0] || {}));
-  }
+  const renderBand = (b, row, scopeRows, allRows) => `<div style="position:relative;width:${cw}px;height:${b.height}px">${b.controls.map(c => renderPrevCtl(c, row, scopeRows, allRows)).join('')}</div>`;
+  const renderBands = (bands, rows, curDm) => {
+    const out = [], detail = bands.find(b => b.type === 'Detail'), subs = bands.filter(b => b.type === 'DetailReport');
+    const headers = bands.filter(b => b.type === 'GroupHeader').sort((a, b) => b.level - a.level);
+    const footers = bands.filter(b => b.type === 'GroupFooter');
+    for (const t of ['ReportHeader', 'PageHeader']) { const b = bands.find(x => x.type === t); if (b) out.push(renderBand(b, rows[0] || {}, rows, rows)); }
+    const renderLevel = (lvlIdx, subset) => {
+      if (lvlIdx >= headers.length) {
+        const sorted = detail ? sortRows(subset, detail.fields) : subset;
+        for (const row of sorted) {
+          if (detail) out.push(renderBand(detail, row, subset, rows));
+          for (const sub of subs) {
+            const subRows = resolveRows(sub.dataMember, row, curDm);
+            out.push(...renderBands(sub.bands, subRows, sub.dataMember));
+          }
+        }
+        return;
+      }
+      const gh = headers[lvlIdx], gf = footers.find(f => f.level === gh.level);
+      const sorted = sortRows(subset, gh.fields);
+      const groups = [];
+      for (const r of sorted) {
+        const key = (gh.fields || []).map(f => String(pathVal(r, f.field) ?? '')).join('\0');
+        if (!groups.length || groups.at(-1).key !== key) groups.push({ key, rows: [r] });
+        else groups.at(-1).rows.push(r);
+      }
+      for (const g of groups) {
+        out.push(renderBand(gh, g.rows[0] || {}, g.rows, rows));
+        renderLevel(lvlIdx + 1, g.rows);
+        if (gf) out.push(renderBand(gf, g.rows[0] || {}, g.rows, rows));
+      }
+    };
+    renderLevel(0, rows);
+    for (const t of ['PageFooter', 'ReportFooter']) { const b = bands.find(x => x.type === t); if (b) out.push(renderBand(b, rows[0] || {}, rows, rows)); }
+    return out;
+  };
+  const sample = rootRows.slice(0, 50);
+  const parts = renderBands(report.bands, sample, ds.dataMember);
   return `<div style="background:#fff;border:1px solid #ccc;width:${cw}px;margin:0 auto;box-shadow:0 1px 6px #0002">${parts.join('')}</div>`
-    + (rows.length > 50 ? `<p style="color:#666;font-size:11px;text-align:center">Mostrando 50 de ${rows.length} filas.</p>` : '');
+    + (rootRows.length > 50 ? `<p style="color:#666;font-size:11px;text-align:center">Mostrando 50 de ${rootRows.length} filas.</p>` : '');
 }
-function openDialog(title, html, copyText = null) {
+function openDialog(title, html, copyText = null, printable = false) {
   if (!$('dlg')) return;
   $('dlgTitle').textContent = title;
   $('dlgBody').innerHTML = html;
   $('dlgCopy').hidden = copyText == null;
   $('dlgCopy').onclick = () => navigator.clipboard?.writeText(copyText);
+  if ($('dlgPrint')) { $('dlgPrint').hidden = !printable; $('dlgPrint').onclick = () => window.print?.(); }
   $('dlg').showModal?.();
 }
 if ($('dlgClose')) $('dlgClose').onclick = () => $('dlg').close?.();
@@ -1368,8 +1712,9 @@ if ($('undo')) $('undo').onclick = undo;
 if ($('redo')) $('redo').onclick = redo;
 if ($('snapToggle')) $('snapToggle').onchange = ev => { snapOn = ev.target.checked; render(); };
 if ($('zoomSel')) $('zoomSel').onchange = ev => { zoom = +ev.target.value || 1; render(); };
-if ($('btnXml')) $('btnXml').onclick = () => { const xml = toRepx(report); openDialog('XML .repx', `<pre>${esc(xml)}</pre>`, xml); };
-if ($('btnPreview')) $('btnPreview').onclick = () => openDialog('Vista previa (datos JSON)', buildJsonPreview());
+if ($('btnXml')) $('btnXml').onclick = () => { const xml = toRepx(report); openDialog('XML .repx', `<pre>${esc(xml)}</pre>`, xml, false); };
+if ($('btnPreview')) $('btnPreview').onclick = () => openDialog('Vista previa (datos JSON)', buildJsonPreview(), null, true);
+document.querySelectorAll('[data-align]').forEach(b => b.onclick = () => alignSelected(b.dataset.align));
 
 document.getElementById('new').onclick = () => { if (confirm('¿Descartar el informe actual?')) { report = newReport(); inHistory = true; select(null); inHistory = false; resetHistory(); } };
 document.getElementById('reportProps').onclick = () => select(null);
@@ -1384,7 +1729,7 @@ document.getElementById('open').onchange = async e => {
   try {
     const res = fromRepx(await f.text());
     report = res.report; inHistory = true; select(null); inHistory = false; resetHistory();
-    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (gráficos, códigos de barras, subinformes externos XRSubreport, parámetros con valor calculado...). Si guardas, se perderán.`);
+    if (res.skipped) alert(`${res.skipped} elemento(s) no soportados se omitieron (bandas especiales o elementos con referencias externas no soportadas). Si guardas, se perderán.`);
   } catch (err) { alert(err.message); }
   e.target.value = '';
 };
@@ -1394,19 +1739,30 @@ addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-  if (mod && e.key.toLowerCase() === 'd' && sel?.ctl) { e.preventDefault(); duplicateControl(sel.band, sel.ctl); return; }
+  if (mod && e.key.toLowerCase() === 'd' && sel?.ctl) {
+    e.preventDefault();
+    const list = multiSel.length > 1 ? [...multiSel] : [sel];
+    const clones = list.map(s => duplicateControl(s.band, s.ctl)).filter(Boolean);
+    if (clones.length > 1) { multiSel = clones.map((ctl, i) => ({ band: list[i].band, ctl })); sel = multiSel.at(-1); render(); showProps(); snapshot(); }
+    return;
+  }
   if (e.key === 'Delete' && sel?.ctl) {
-    const from = ctlOwner(sel.band, sel.ctl);
-    if (from) { from.controls.splice(from.controls.indexOf(sel.ctl), 1); select({ band: sel.band }); }
+    const list = multiSel.length > 1 ? [...multiSel] : [sel];
+    const lastBand = sel.band;
+    for (const s of list) { const from = ctlOwner(s.band, s.ctl); if (from) { const idx = from.controls.indexOf(s.ctl); if (idx >= 0) from.controls.splice(idx, 1); } }
+    select({ band: lastBand });
     return;
   }
   const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (dirs[e.key] && sel?.ctl) {
     e.preventDefault();
-    const c = sel.ctl, owner = ctlOwner(sel.band, c) || sel.band, step = e.shiftKey ? 1 : GRID;
-    const maxW = owner === sel.band ? contentWidth() : owner.w, maxH = owner === sel.band ? sel.band.height : owner.h;
-    c.x = Math.min(Math.max(0, c.x + dirs[e.key][0] * step), Math.max(0, maxW - c.w));
-    c.y = Math.min(Math.max(0, c.y + dirs[e.key][1] * step), Math.max(0, maxH - c.h));
+    const step = e.shiftKey ? 1 : GRID, list = multiSel.length > 1 ? multiSel : [sel];
+    for (const s of list) {
+      const c = s.ctl, owner = ctlOwner(s.band, c) || s.band;
+      const maxW = owner === s.band ? contentWidth() : owner.w, maxH = owner === s.band ? s.band.height : owner.h;
+      c.x = Math.min(Math.max(0, c.x + dirs[e.key][0] * step), Math.max(0, maxW - c.w));
+      c.y = Math.min(Math.max(0, c.y + dirs[e.key][1] * step), Math.max(0, maxH - c.h));
+    }
     render(); showProps(); snapshot();
   }
 });
