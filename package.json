@@ -1,0 +1,13 @@
+{
+  "name": "repx-designer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Diseñador visual independiente (sin dependencias) para informes DevExpress XtraReports (.repx en XML)",
+  "scripts": {
+    "test": "node --test test.js",
+    "test:e2e": "node check.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}

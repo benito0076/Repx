@@ -2,13 +2,15 @@
 // Ejecutar: node check.js   (requiere playwright)
 const { chromium } = require('playwright');
 const assert = require('assert');
+const path = require('path');
+const { pathToFileURL } = require('url');
 
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.goto('file://' + __dirname + '/index.html');
+  await page.goto(pathToFileURL(path.join(__dirname, 'index.html')).href);
 
   await page.click('[data-add="XRLabel"]');
   await page.fill('#f_text', '=[Cliente]');
@@ -70,15 +72,15 @@ const assert = require('assert');
   assert.match(xml, /Font="Arial, 14pt, style=Bold"/);
   const line = after.bands.find(b => b.type === 'Detail').controls.find(c => c.type === 'XRLine');
   assert.strictEqual(line.x, 50);
-  assert.match(xml, /ControlType="XRTableCell" Name="table3_r1c1" Weight="350" Padding="2,2,0,0,100" Text="Producto"/);
+  assert.match(xml, /ControlType="XRTableCell" Name="table1_r1c1" Weight="350" Padding="2,2,0,0,100" Text="Producto"/);
   assert.match(xml, /Name="label1"[^\n]*Expression="\[country\]"/);
-  assert.match(xml, /Name="table3_r2c1" Weight="200"/);
-  assert.match(xml, /Name="table3" SizeF="350,50"/);
-  assert.match(xml, /Name="table4_r1c3" Weight="100" RowSpan="2"/);
-  assert.match(xml, /Name="table4_r1c1" Weight="120" RowSpan="2"/);
-  assert.match(xml, /Name="table4_r2c3" Weight="100" Padding="2,2,0,0,100" Text=""/); // tapada pero presente
+  assert.match(xml, /Name="table1_r2c1" Weight="200"/);
+  assert.match(xml, /Name="table1" SizeF="350,50"/);
+  assert.match(xml, /Name="table2_r1c3" Weight="100" RowSpan="2"/);
+  assert.match(xml, /Name="table2_r1c1" Weight="120" RowSpan="2"/);
+  assert.match(xml, /Name="table2_r2c3" Weight="100" Padding="2,2,0,0,100" Text=""/); // tapada pero presente
   assert.match(xml, /PropertyName="Text" Expression="\[Precio\]"/);
-  assert.match(xml, /ControlType="XRPictureBox" Name="picturebox5" .*Sizing="ZoomImage" ImageSource="img,iVBOR/);
+  assert.match(xml, /ControlType="XRPictureBox" Name="picturebox1" .*Sizing="ZoomImage" ImageSource="img,iVBOR/);
   assert.match(xml, /DataMember="results" DataSource="#Ref-0"/);
   const ds = Buffer.from(xml.match(/<ComponentStorage>\s*<Item1 Ref="0" ObjectType="DevExpress.DataAccess.Json.JsonDataSource,DevExpress.DataAccess.v24.2" Name="jsonDataSource1" Base64="([^"]+)"/)[1], 'base64').toString();
   assert.match(ds, /^<JsonDataSource Name="jsonDataSource1"><Source SourceType="DevExpress.DataAccess.Json.CustomJsonSource" Json="\{&quot;results&quot;/);
@@ -115,7 +117,7 @@ const assert = require('assert');
   rt = await roundTrip();
   assert.ok(rt.same);
   assert.match(sqlOf(rt.x), /<Query Type="CustomSqlQuery" Name="Query"><Parameter Name="minPrice" Type="DevExpress.DataAccess.Expression">\(System.Decimal\)\(\?precioMin\)<\/Parameter><Parameter Name="desde" Type="DevExpress.DataAccess.Expression">\(System.DateTime\)\(\?desde\)<\/Parameter><Sql>/);
-  assert.match(rt.x, /FilterString="\[Nombre\] &lt;&gt; \?minPrice" Font="Arial, 9.75pt">\n  <Parameters>\n    <Item1 Ref="4" Description="minPrice" ValueInfo="10.5" Name="precioMin" Type="#Ref-2" \/>\n    <Item2 Ref="5" Visible="false" Description="desde" ValueInfo="2024-01-31" Name="desde" Type="#Ref-3" \/>\n  <\/Parameters>/);
+  assert.match(rt.x, /FilterString="\[Nombre\] &lt;&gt; \?precioMin" Font="Arial, 9.75pt">\n  <Parameters>\n    <Item1 Ref="4" Description="minPrice" ValueInfo="10.5" Name="precioMin" Type="#Ref-2" \/>\n    <Item2 Ref="5" Visible="false" Description="desde" ValueInfo="2024-01-31" Name="desde" Type="#Ref-3" \/>\n  <\/Parameters>/);
   assert.match(rt.x, /<ObjectStorage>\n    <Item1 ObjectType="DevExpress.XtraReports.Serialization.ObjectStorageInfo, DevExpress.XtraReports.v24.2" Ref="2" Content="System.Decimal" Type="System.Type" \/>\n    <Item2 [^\n]*Ref="3" Content="System.DateTime" Type="System.Type" \/>\n  <\/ObjectStorage>\n<\/XtraReportsLayoutSerializer>/);
   const allRefs = [...rt.x.matchAll(/ Ref="(\d+)"/g)].map(m => m[1]);
   assert.strictEqual(new Set(allRefs).size, allRefs.length); // Refs únicos
@@ -211,6 +213,241 @@ const assert = require('assert');
     const d = report.bands.find(b => b.type === 'DetailReport'); d.source = 'json1'; d.dataMember = 'pedidos.lineas';
     return [ctxFields(report.bands.find(b => b.type === 'Detail')), ctxFields(d.bands[0])];
   }), [['id'], ['producto', 'cantidad']]);
+
+  // regresión: pie de grupo dentro de un sub-informe (no debe tocar report.bands ni borrar BottomMargin)
+  await selBand('Detail2');
+  await page.selectOption('#addBand', 'group');
+  await page.check('#g_footer');
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.name === 'DetailReport2').bands.map(b => b.type).join(',')), 'GroupHeader,Detail,GroupFooter');
+  assert.strictEqual(await page.evaluate(() => report.bands.some(b => b.type === 'GroupFooter')), false);
+  assert.ok((await roundTrip()).same);
+  await page.uncheck('#g_footer');
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.name === 'DetailReport2').bands.map(b => b.type).join(',')), 'GroupHeader,Detail');
+  assert.strictEqual(await page.evaluate(() => report.bands.some(b => b.type === 'BottomMargin')), true);
+
+  // regresión: renombrar o eliminar una fuente actualiza DetailReportBand.source
+  await page.click('#reportProps');
+  await page.fill('#ds_name', 'ventas'); await page.dispatchEvent('#ds_name', 'change');
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.name === 'DetailReport2').source), 'ventas');
+  assert.ok((await roundTrip()).same);
+  await page.click('#ds_del');
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.name === 'DetailReport2').source), '');
+
+  // regresión: sincronización de Margins <-> altura de TopMargin y BottomMargin
+  await page.click('#reportProps');
+  await page.fill('#f_2', '120');
+  assert.strictEqual(await page.evaluate(() => report.bands.find(b => b.type === 'TopMargin').height), 120);
+  await selBand('BottomMargin');
+  await page.fill('#f_height', '80');
+  assert.strictEqual(await page.evaluate(() => report.margins[3]), 80);
+
+  // regresión: XSS en XRPictureBox.ImageSource, hijos de XRPanel, nombres únicos tras importar y bandas con '&'
+  const panelAndXss = await page.evaluate(() => {
+    const rawXml = `<?xml version="1.0" encoding="utf-8"?>
+<XtraReportsLayoutSerializer SerializerVersion="24.2.3.0" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v24.2, Version=24.2.3.0, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="TestPanel" Margins="100, 100, 100, 100" PageWidth="850" PageHeight="1100" Version="24.2" Font="Arial, 9.75pt">
+  <Bands>
+    <Item1 Ref="2" ControlType="TopMarginBand" Name="TopMargin" HeightF="100" />
+    <Item2 Ref="3" ControlType="DetailBand" Name="A&amp;B" HeightF="80">
+      <Controls>
+        <Item1 Ref="4" ControlType="XRPanel" Name="panel1" SizeF="220,60" LocationFloat="10, 10" Borders="All"><Controls><Item1 Ref="5" ControlType="XRLabel" Name="label1" SizeF="100,20" LocationFloat="5, 5" Font="Arial, 10pt" TextAlignment="TopLeft" Padding="2,2,0,0,100" Text="Dentro" /><Item2 Ref="6" ControlType="XRBarCode" Name="bc1" SizeF="50,20" LocationFloat="110, 5" /></Controls></Item1>
+        <Item2 Ref="7" ControlType="XRPictureBox" Name="picturebox1" SizeF="50,50" LocationFloat="240, 10" Sizing="ZoomImage" ImageSource="img,&quot; onerror=&quot;window.__xss=1" />
+      </Controls>
+    </Item2>
+    <Item3 Ref="8" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="100" />
+  </Bands>
+</XtraReportsLayoutSerializer>`;
+    const res = fromRepx(rawXml);
+    report = res.report; select(null);
+    const band = report.bands.find(b => b.type === 'Detail');
+    const panel = band.controls.find(c => c.type === 'XRPanel');
+    const child = panel.controls[0];
+    const added = addControl('XRLabel', band);
+    const img = document.querySelector('.ctl.XRPictureBox img');
+    select({ band, ctl: child });
+    const bandSelectVal = document.getElementById('f_band').value;
+    const outXml = toRepx(report);
+    const rtOk = toRepx(fromRepx(outXml).report) === outXml;
+    return {
+      skipped: res.skipped, childName: child.name, childText: child.text, addedName: added.name,
+      xss: !!window.__xss, hasOnError: img.hasAttribute('onerror'), bandSelectVal, rtOk,
+      nestedRendered: !!document.querySelector('.ctl.XRPanel .ctl.XRLabel'),
+    };
+  });
+  assert.deepStrictEqual(panelAndXss, {
+    skipped: 1, childName: 'label1', childText: 'Dentro', addedName: 'label2',
+    xss: false, hasOnError: false, bandSelectVal: 'A&B', rtOk: true, nestedRendered: true,
+  });
+
+  // regresión: redimensionar XRTable actualiza el lienzo y arrastrar control más ancho que la página no da x < 0
+  await page.click('[data-add="XRTable"]');
+  const rz = await page.locator('.ctl.sel .rz').boundingBox();
+  await page.mouse.move(rz.x + 4, rz.y + 4); await page.mouse.down();
+  await page.mouse.move(rz.x + 64, rz.y + 4); await page.mouse.up();
+  assert.strictEqual(await page.evaluate(() => {
+    const cols = getComputedStyle(document.querySelector('.ctl.sel > span')).gridTemplateColumns.split(' ').map(parseFloat);
+    return Math.round(cols.reduce((a, b) => a + b, 0));
+  }), 360);
+  await page.evaluate(() => { sel.ctl.w = contentWidth() + 50; render(); });
+  const tb = await page.locator('.ctl.sel').boundingBox();
+  await page.mouse.move(tb.x + 20, tb.y + 10); await page.mouse.down();
+  await page.mouse.move(tb.x + 60, tb.y + 10); await page.mouse.up();
+  assert.strictEqual(await page.evaluate(() => sel.ctl.x), 0);
+
+  // regresión: sub-informe sin bandas no lanza error al añadir control o insertar campo
+  assert.strictEqual(await page.evaluate(() => {
+    const emptySub = mkBand('DetailReport', 0, { name: uniqueName('DetailReport'), level: 0, dataMember: '', source: '', bands: [] });
+    report.bands.push(emptySub); select({ band: emptySub });
+    const added = addControl('XRLabel', emptySub);
+    insertField('=[Campo]');
+    return added;
+  }), null);
+
+  // regresión punto 2: atributos de informe/control/celda, fuentes (familia+estilos), Summary Running="Report", tabla vacía y Base64 corrupto
+  const fidelity = await page.evaluate(() => {
+    const richXml = `<?xml version="1.0" encoding="utf-8"?>
+<XtraReportsLayoutSerializer SerializerVersion="24.2.3.0" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v24.2, Version=24.2.3.0, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="Fidelidad" Margins="100, 100, 100, 100" PageWidth="1169" PageHeight="827" Version="24.2" DataSource="#Ref-0" ReportUnit="TenthsOfAMillimeter" Landscape="true" PaperKind="A4" Font="Segoe UI, 10pt">
+  <Bands>
+    <Item1 Ref="2" ControlType="TopMarginBand" Name="TopMargin" HeightF="100" />
+    <Item2 Ref="3" ControlType="DetailBand" Name="Detail" HeightF="60">
+      <Controls>
+        <Item1 Ref="4" ControlType="XRTable" Name="t1" SizeF="200,40" LocationFloat="0, 0" Borders="Bottom" Font="Calibri, 10pt, style=Italic"><Rows><Item1 Ref="5" ControlType="XRTableRow" Name="t1_r1" Weight="1"><Cells><Item1 Ref="6" ControlType="XRTableCell" Name="t1_r1c1" Weight="200" Padding="5,5,1,1,100" BackColor="Beige" TextFormatString="{0:N2}" Text="Hola" /></Cells></Item1></Rows></Item1>
+        <Item2 Ref="7" ControlType="XRTable" Name="tEmpty" SizeF="150,20" LocationFloat="210, 0" Borders="All" Font="Arial, 9.75pt"><Rows /></Item2>
+      </Controls>
+    </Item2>
+    <Item3 Ref="8" ControlType="PageFooterBand" Name="PageFooter" HeightF="30">
+      <Controls>
+        <Item1 Ref="9" ControlType="XRLabel" Name="lblTot" SizeF="120,23" LocationFloat="0, 0" Font="Calibri, 11pt, style=Bold, Italic" TextAlignment="MiddleRight" Padding="4,4,2,2,100" ForeColor="Navy" BackColor="LightGray" TextFormatString="{0:C2}"><Summary Ref="10" Running="Report" IgnoreNullValues="true" /><ExpressionBindings><Item1 Ref="11" EventName="BeforePrint" PropertyName="Text" Expression="sumSum([Precio])" /></ExpressionBindings></Item1>
+      </Controls>
+    </Item3>
+    <Item4 Ref="12" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="100" />
+  </Bands>
+  <ComponentStorage>
+    <Item1 Ref="0" ObjectType="DevExpress.DataAccess.Sql.SqlDataSource,DevExpress.DataAccess.v24.2" Name="badSql" Base64="!!!no_es_base64!!!" />
+  </ComponentStorage>
+</XtraReportsLayoutSerializer>`;
+    const { report: r } = fromRepx(richXml);
+    const out = toRepx(r);
+    const emptyTbl = r.bands.find(b => b.type === 'Detail').controls.find(c => c.name === 'tEmpty');
+    return {
+      rtSame: toRepx(fromRepx(out).report) === out,
+      hasReportAttrs: /ReportUnit="TenthsOfAMillimeter" Landscape="true" PaperKind="A4" Font="Segoe UI, 10pt"/.test(out),
+      hasSummaryReport: /<Summary Ref="\d+" Running="Report" IgnoreNullValues="true" \/>/.test(out),
+      hasLabelStyle: /Font="Calibri, 11pt, style=Bold, Italic" TextAlignment="MiddleRight" Padding="4,4,2,2,100" ForeColor="Navy" BackColor="LightGray" TextFormatString="\{0:C2\}"/.test(out),
+      hasTableCustomBorders: /Name="t1" SizeF="200,40" LocationFloat="0, 0" Font="Calibri, 10pt, style=Italic" Borders="Bottom"/.test(out),
+      hasCellAttrs: /Padding="5,5,1,1,100" BackColor="Beige" TextFormatString="\{0:N2\}"/.test(out),
+      emptyTblValid: emptyTbl.cols.every(Number.isFinite) && emptyTbl.cols.length === 1,
+      badBase64Raw: !!r.ds?.raw,
+    };
+  });
+  assert.deepStrictEqual(fidelity, {
+    rtSame: true, hasReportAttrs: true, hasSummaryReport: true, hasLabelStyle: true,
+    hasTableCustomBorders: true, hasCellAttrs: true, emptyTblValid: true, badBase64Raw: true,
+  });
+
+  // regresión punto 2: parseador SQL (CTEs, cadenas con comas/from, comentarios, identificadores) y coherencia de parámetros
+  assert.deepStrictEqual(await page.evaluate(() => ({
+    cols: sqlColumns(`-- comentario con SELECT falso
+      WITH cte AS (SELECT a, b FROM t0)
+      SELECT /* bloque */ c, 'hola, from mundo' AS Etiqueta, [Mi, Col], Alias = x + 1 -- , omitido
+      FROM cte WHERE x = 'it''s @no'`),
+    params: [...new Set([...stripSql("SELECT * FROM T WHERE a = @p1 AND b = 'it''s @no' -- @c1\n /* @c2 */ AND c = @p2", true).matchAll(/(?<![@\w])@([A-Za-z_]\w*)/g)].map(m => m[1]))],
+  })), { cols: ['c', 'Etiqueta', 'Mi, Col', 'Alias'], params: ['p1', 'p2'] });
+
+  // regresión punto 2: renombrar parámetro actualiza expresiones y filtros; borrar limpia qparams; resizeTable ajusta RowSpan
+  const paramAndResize = await page.evaluate(() => {
+    report = newReport();
+    report.ds = { kind: 'sql', name: 'sql1', connection: 'C', mode: 'sql', sql: 'SELECT 1 WHERE a=@p1', table: '', queryName: 'Q', fields: [], dataMember: 'Q', qparams: [{ name: 'p1', param: 'p1' }] };
+    report.params = [newParam('p1'), newParam('p2')];
+    report.filter = '[A] = ?p1 AND [B] = ?p10';
+    report.params[1].lookup = { source: 'sql1', dataMember: 'Q', valueMember: 'a', displayMember: 'a', filter: '[X] = ?p1' };
+    const lbl = addControl('XRLabel', report.bands.find(b => b.type === 'Detail')); lbl.text = '=Concat(?p1, ?p10)';
+    renameParam('p1', 'nuevo');
+    report.params[0].name = 'nuevo';
+    const afterRename = { filter: report.filter, lookupFilter: report.params[1].lookup.filter, lblText: lbl.text, qparam: report.ds.qparams[0].param };
+    select(null);
+    document.getElementById('pd_0').onclick(); // borrar 'nuevo' debe limpiar qparams
+    const qparamsAfterDel = report.ds.qparams.length;
+    // resizeTable: si al redimensionar una celda con RowSpan ya no coincide con la fila de abajo, se recorta RowSpan
+    const tbl = addControl('XRTable', report.bands.find(b => b.type === 'Detail')); // 2x3
+    tbl.rows[0].cells = [{ text: 'a', span: 2, rowSpan: 2 }, { text: 'x', span: 1, rowSpan: 1 }];
+    tbl.rows[1].cells = [{ text: '', span: 1, rowSpan: 1 }, { text: '', span: 1, rowSpan: 1 }, { text: 'y', span: 1, rowSpan: 1 }];
+    resizeTable(tbl, 2, 2);
+    // JSON en modo conexión: borrar temporalmente ConnectionName mantiene el modo conexión
+    const jds = { name: 'json1', json: '{}', connectionName: '', schema: jsonSchema({}), dataMember: '' };
+    report.ds = jds; select(null);
+    document.getElementById('ds_mode').onchange({ target: { value: 'conn' } });
+    document.getElementById('ds_conn').oninput({ target: { value: '' } });
+    const stillConn = isJsonConn(jds) && jds.connectionName === '';
+    // renombrar parámetro a un nombre ya existente se rechaza
+    report.params = [newParam('p1'), newParam('p2')]; select(null);
+    document.getElementById('pn_0').onchange({ target: { value: 'p2' } });
+    const dupRejected = report.params[0].name === 'p1';
+    return { afterRename, qparamsAfterDel, clampedRowSpan: tbl.rows[0].cells[0].rowSpan, stillConn, dupRejected };
+  });
+  assert.deepStrictEqual(paramAndResize, {
+    afterRename: { filter: '[A] = ?nuevo AND [B] = ?p10', lookupFilter: '[X] = ?nuevo', lblText: '=Concat(?nuevo, ?p10)', qparam: 'nuevo' },
+    qparamsAfterDel: 0,
+    clampedRowSpan: 1,
+    stillConn: true,
+    dupRejected: true,
+  });
+
+  // regresión punto 2: XML malformado lanza error claro
+  await assert.rejects(() => page.evaluate(() => fromRepx('<XtraReportsLayoutSerializer><Bands></XtraReportsLayoutSerializer>')), /XML no es válido/);
+
+  // regresión punto 3: XRPageInfo, propiedades de formato, Undo/Redo, Ctrl+D, flechas, alto de banda, clic en celda y vista previa JSON
+  const uxRes = await page.evaluate(() => {
+    report = newReport(); inHistory = true; select(null); inHistory = false; resetHistory();
+    const detail = report.bands.find(b => b.type === 'Detail');
+    const lbl = addControl('XRLabel', detail);
+    lbl.text = '=[Nombre]';
+    setAttr(lbl, 'TextFormatString', '{0:C2}');
+    setAttr(lbl, 'ForeColor', 'Navy');
+    setAttr(lbl, 'BackColor', '#eef');
+    setAttr(lbl, 'WordWrap', 'true');
+    lbl.fontFamily = 'Calibri'; lbl.fontStyles = ['Italic'];
+    snapshot();
+    // Ctrl+D duplica con nombre único y desplazamiento
+    const dup = duplicateControl(detail, lbl);
+    // XRPageInfo con DateTime y formato
+    const pi = addControl('XRPageInfo', report.bands.find(b => b.type === 'PageFooter'));
+    pi.pageInfo = 'DateTime';
+    setAttr(pi, 'TextFormatString', 'Fecha: {0:dd/MM/yyyy}');
+    snapshot();
+    const xml1 = toRepx(report);
+    const rtOk = toRepx(fromRepx(xml1).report) === xml1;
+    // Undo 1 revierte el formato/DateTime; Undo 2 quita el XRPageInfo; Redo x2 lo devuelve
+    const beforeUndo = report.bands.find(b => b.type === 'PageFooter').controls.length;
+    undo();
+    const afterUndo1 = report.bands.find(b => b.type === 'PageFooter').controls[0].pageInfo;
+    undo();
+    const afterUndo2 = report.bands.find(b => b.type === 'PageFooter').controls.length;
+    redo(); redo();
+    const afterRedo = report.bands.find(b => b.type === 'PageFooter').controls[0].pageInfo;
+    // Vista previa JSON
+    const sample = { items: [{ Nombre: 'Ana' }, { Nombre: 'Luis' }] };
+    report.ds = { name: 'j1', json: JSON.stringify(sample), connectionName: '', schema: jsonSchema(sample), dataMember: 'items' };
+    const prevHtml = buildJsonPreview();
+    return {
+      dupName: dup.name, dupX: dup.x, dupY: dup.y, rtOk,
+      hasPageInfoXml: /ControlType="XRPageInfo"[^\n]*PageInfo="DateTime" TextFormatString="Fecha: \{0:dd\/MM\/yyyy\}"/.test(xml1),
+      beforeUndo, afterUndo1, afterUndo2, afterRedo,
+      previewHasRows: prevHtml.includes('Ana') && prevHtml.includes('Luis'),
+    };
+  });
+  assert.deepStrictEqual(uxRes, {
+    dupName: 'label2', dupX: 10, dupY: 10, rtOk: true, hasPageInfoXml: true,
+    beforeUndo: 1, afterUndo1: 'NumberOfTotal', afterUndo2: 0, afterRedo: 'DateTime', previewHasRows: true,
+  });
+
+  // flechas mueven el control seleccionado (+5px, Shift = +1px) y clic en celda del lienzo la selecciona
+  await page.evaluate(() => { const d = report.bands.find(b => b.type === 'Detail'); select({ band: d, ctl: d.controls[0] }); });
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  assert.deepStrictEqual(await page.evaluate(() => [sel.ctl.x, sel.ctl.y]), [5, 1]);
+  await page.click('[data-add="XRTable"]');
+  await page.click('.ctl.sel .td[data-i="1"][data-j="2"]');
+  assert.deepStrictEqual(await page.evaluate(() => [cellSel.i, cellSel.j]), [1, 2]);
 
   assert.deepStrictEqual(errors, []);
   console.log('OK\n' + xml);
